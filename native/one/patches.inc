@@ -303,8 +303,7 @@ int one_patch_game(int pid) {
     if (loaded_for != pid) {
         st_at_game_launch(); /* before any switch is read for this game process */
         up_load();
-        gp_list_presets();
-        loaded_for = pid;
+        loaded_for = pid; /* gp_list_presets() runs after the patches: no file writes while the game starts */
     }
     int want[GP_COUNT], n = 0, fps = 0, fov = 0;
     int64_t dms_mib = 0;
@@ -341,7 +340,7 @@ int one_patch_game(int pid) {
                     "time, not applied\n", GP_PATCHES[i].name);
             want[i] = 0;
         }
-        if (strcmp(id, "gpumem") == 0 && !want[i] && (model == GP_MODEL_BASE || (pssr_live && model == GP_MODEL_PRO))) {
+        if (strcmp(id, "gpumem") == 0 && !want[i] && !gp_on("gpumem-off") /* 1800p XML entry */ && (model == GP_MODEL_BASE || (pssr_live && model == GP_MODEL_PRO))) {
             want[i] = 1;
             if (!said && model == GP_MODEL_BASE)
                 out("game patches: base PS5 (direct memory %lld MiB): \"%s\" switched on automatically - the game cannot "
@@ -448,6 +447,7 @@ int one_patch_game(int pid) {
     if (!n && !restore && !res_prof && !up_want) {
         out("game patches: none switched on\n");
         up_write_list();
+        gp_list_presets();
         return 1;
     }
     uint8_t cur[512]; /* a line of a game patch at a time (the Field of view's code: 302 bytes) */
@@ -537,5 +537,6 @@ int one_patch_game(int pid) {
         }
     out("game patches: %d applied%s%s\n", applied, applied ? ": " : "", done);
     up_write_list();
+    gp_list_presets();
     return 1;
 }

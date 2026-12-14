@@ -71,3 +71,10 @@ __pycache__/
 /fsr3_v4_session_handoff.md
 /fsr3_v6_session_handoff.md
 /fsr3_v7_session_handoff.md
+
+# ps5-fsr-lab: the small shaders the generated headers are made from
+!f4esm/*.spv
+!f4rcas/*.spv
+!upscale_post/*.spv
+# AMD's FSR 4 material: never in the repository (players bring fsr4.pack)
+*.pack

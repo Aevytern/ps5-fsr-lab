@@ -339,6 +339,7 @@ static int one_cave_compute(pid_t pid, uintptr_t base); /* cave.inc: where our c
 #define RP_PSP_XML UP_PSP_XML
 #include "report.inc"   /* /data/ps5-fg/report.zip: the logs and the settings in one file to send */
 #if !ONE_60 && !ONE_CONTROL
+#include "render_res_xml.h" /* patches/render_res.xml, built in (tools/gen_builtin.py) */
 #include "sensors.inc" /* the stats overlay's readings (the auto-launcher's, or ours: stay_for_sensors) */
 #endif
 
@@ -622,6 +623,103 @@ static void report_switches(void) {
             "<name> unless you mean to test them\n", list);
 }
 
+
+/* (fsr4up/patch_step12.py) the FSR 4 build's own needs, switched on again at every start / launch */
+static void fsr_lab_switches(const char *when) {
+    static const char *const NEED[] = {
+        "ps5-fg-earlysnap-taa",        /* the upscalers run in the block after the game's TAA apply */
+        "ps5-fg-fsr31up",              /* FSR 3.1 upscaler (FSR 4 starts from it and shares its two 4K images) */
+        "ps5-fg-allow-res-patches",    /* lets the 4K-output XML entry run */
+        "ps5-fg-patch-fps-unlock",     /* the game measures its frame time: right world speed below 30 fps */
+        "ps5-fg-patch-gpumem-off",     /* that entry brings its own GPU memory split */
+        "ps5-fg-patch-fx-lifetime-off" /* ... and the effect images' lifetimes */
+    };
+    struct stat st;
+    if (stat("/data/ps5-fg-fsr4-manual", &st) == 0)
+        return;
+    char done[512];
+    size_t n = 0;
+    done[0] = 0;
+    for (size_t i = 0; i < sizeof(NEED) / sizeof(NEED[0]); i++) {
+        char path[96];
+        snprintf(path, sizeof(path), "/data/%s", NEED[i]);
+        if (stat(path, &st) == 0)
+            continue;
+        if (mkdir(path, 0777) == 0) {
+            const int k = snprintf(done + n, sizeof(done) - n, " %s", NEED[i] + 7);
+            if (k > 0 && (size_t)k < sizeof(done) - n)
+                n += (size_t)k;
+        }
+    }
+    /* the prebuilt driver writes every pipeline's ISA into this file at its first dispatch (minutes for FSR 4's
+     * big passes); a folder of that name turns the writes off */
+    const char *const isa = "/data/ps5-framegen-logs/ps5-isa-all.txt";
+    if (stat(isa, &st) == 0 && !S_ISDIR(st.st_mode) && unlink(isa) == 0 && mkdir(isa, 0777) == 0)
+        out("FSR 4 build: the driver's ISA dump turned off again (%s is a folder)\n", isa);
+    else if (stat(isa, &st) != 0)
+        (void)mkdir(isa, 0777);
+    /* (2026-12-12) the render size = one of our two entries (render_res.xml, the focus fix in both): 1800 21799495
+     * (the default) or 1440 a35b6423. The older entries' switches go: two at once would both write the same lines */
+    /* the render-size XML is built in: written when it is missing (a new install needs nothing but the ELF) */
+    {
+        const char *const xp = "/data/ps5-fg-patches/render_res.xml";
+        FILE *xf = NULL;
+        if (stat(xp, &st) != 0 && (mkdir("/data/ps5-fg-patches", 0777), (xf = fopen(xp, "wb")) != NULL)) {
+            const int ok = fwrite(k_render_res_xml, 1, RENDER_RES_XML_N, xf) == RENDER_RES_XML_N;
+            fclose(xf);
+            const int k = snprintf(done + n, sizeof(done) - n, ok ? " render_res.xml" : " render_res.xml (write FAILED)");
+            if (k > 0 && (size_t)k < sizeof(done) - n)
+                n += (size_t)k;
+        }
+    }
+    /* the entries' first names (f108ebab 1800 / 7b6d2169 1440): a 1440 pick carries over to the new id */
+    if (rmdir("/data/ps5-fg-xml-7b6d2169") == 0)
+        (void)mkdir("/data/ps5-fg-xml-a35b6423", 0777);
+    static const char *const OLD[] = {"07422a9f", "89385a27", "50754d60", "a4d42cbd", "a5fb5e26", "0cc7f376", "98b78fce", "8a2a5dcb", "ca831bb6", "678c9898",
+                                      "ff062ac6", "f108ebab"};
+    for (size_t i = 0; i < sizeof(OLD) / sizeof(OLD[0]); i++) {
+        char rp[64];
+        snprintf(rp, sizeof(rp), "/data/ps5-fg-xml-%s", OLD[i]);
+        (void)rmdir(rp);
+    }
+    static const char *const RES[] = {"21799495", "a35b6423"};
+    int res_on = 0;
+    for (size_t i = 0; i < sizeof(RES) / sizeof(RES[0]); i++) {
+        char rp[64];
+        snprintf(rp, sizeof(rp), "/data/ps5-fg-xml-%s", RES[i]);
+        if (stat(rp, &st) == 0)
+            res_on = 1;
+    }
+    if (!res_on && mkdir("/data/ps5-fg-xml-21799495", 0777) == 0) {
+        const int k = snprintf(done + n, sizeof(done) - n, " xml-21799495 (1800)");
+        if (k > 0 && (size_t)k < sizeof(done) - n)
+            n += (size_t)k;
+    }
+    /* (2026-12-12) no MOTION generator - FSR3 unless LSFG is picked */
+    if (stat("/data/ps5-fg-lsfg", &st) != 0 && stat("/data/ps5-fg-fsr3", &st) != 0 && mkdir("/data/ps5-fg-fsr3", 0777) == 0) {
+        const int k = snprintf(done + n, sizeof(done) - n, " fsr3 (no MOTION)");
+        if (k > 0 && (size_t)k < sizeof(done) - n)
+            n += (size_t)k;
+    }
+    /* (2026-12-13) no game FPS counter at the bottom - only the stats overlay (top left) */
+    if (rmdir("/data/ps5-fg-patch-fpscounter") == 0) {
+        const int k = snprintf(done + n, sizeof(done) - n, " (the game's FPS counter switched off)");
+        if (k > 0 && (size_t)k < sizeof(done) - n)
+            n += (size_t)k;
+    }
+    /* (2026-12-13) frame generation is OFF unless the player turned it on in the menu (the menu writes
+     * /data/ps5-fg-fg-user with a frame-generation mode, and removes it with OFF / UNLOCKED) */
+    if (stat("/data/ps5-fg-fg-user", &st) != 0) {
+        (void)rmdir("/data/ps5-fg-gens1");
+        if (mkdir("/data/ps5-fg-gens0", 0777) == 0) {
+            const int k = snprintf(done + n, sizeof(done) - n, " gens0 (frame generation OFF by default)");
+            if (k > 0 && (size_t)k < sizeof(done) - n)
+                n += (size_t)k;
+        }
+    }
+    if (done[0])
+        out("FSR 4 build (%s): switched on again what it needs:%s\n", when, done);
+}
 int main(void) {
     (void)mkdir("/data/ps5-framegen-logs", 0777); /* every log goes here */
     proc_set_name(ONE_PROC_NAME); /* listed (and endable) in a payload manager; how a newer send finds this one */
@@ -641,6 +739,7 @@ int main(void) {
          * what this launch really runs with */
         (void)st_apply_edit("at the start");
         fg_profiles(model, fw); /* before the switches are read and reported */
+        fsr_lab_switches("at the start"); 
         st_write(1);
         one_report(model, mib, fw); /* report.zip: after the settings file, and after the last loader log was kept aside */
     }
@@ -678,12 +777,12 @@ int main(void) {
         if (!(fw & 0xffff0000u)) {
             out("The firmware version could not be read (%#x), so nothing was written into the game. Please report it "
                 "with this file.\nps5-fg: done\n", fw);
-            snprintf(msg, sizeof(msg), "Frame generation: the firmware version could not be read.\nNothing was changed.");
+            snprintf(msg, sizeof(msg), "ps5-fsr-lab: the firmware version could not be read.\nNothing was changed.");
         } else {
             out("This build refuses untested firmware (%#x has no row in fw_profiles.h). Nothing was written into the "
                 "game. To help add it, run fwprobe.elf twice and post both /data/ps5-fwprobe-*.txt files (README, \"To "
                 "add one\").\nps5-fg: done\n", fw);
-            snprintf(msg, sizeof(msg), "Frame generation: firmware %x.%02x is not supported by this build.\nNothing was "
+            snprintf(msg, sizeof(msg), "ps5-fsr-lab: firmware %x.%02x is not supported by this build.\nNothing was "
                      "changed.", (fw >> 24) & 0xff, (fw >> 16) & 0xff);
         }
         notify(msg);
@@ -743,7 +842,7 @@ int main(void) {
             out("a debugger payload is running (port %d taken, ps5debug): frame generation loads %d s after the world, so "
                 "a tool that writes into the game when the world appears has finished first (/data/ps5-fg-nodbgwait: "
                 "load at once)\n", DBG_PORT, DBG_WAIT_S);
-            step("Frame generation loads in 25 seconds\n(a debugger payload is running). Keep playing.");
+            step("ps5-fsr-lab loads in 25 seconds\n(a debugger payload is running). Keep playing.");
             for (int i = 0; i < DBG_WAIT_S * 40; i++) {
                 sleep_ms(25);
                 poll_alloc_log(pid, base);
@@ -760,7 +859,7 @@ int main(void) {
         }
     }
     watch_registrations(pid, base, "before the module load");
-    step("Frame generation is loading.\nIt takes up to a minute. Keep playing, do not close the game.");
+    step("ps5-fsr-lab is loading.\nIt takes up to a minute. Keep playing, do not close the game.");
     const int r = m3b3c_main();
     watch_registrations(pid, base, "during the module load");
     /* the loader's verdict, in words (its own lines above are marked "module:") */
@@ -776,7 +875,7 @@ int main(void) {
     else if (r != 0)
         out("The module was not started (see the module: lines above): frame generation is not running.\n");
     if (r != 0 && r != 5)
-        step("Frame generation did not start.\nClose the game and try again; the log in /data/ps5-framegen-logs says why.");
+        step("ps5-fsr-lab did not start.\nClose the game and try again; the log in /data/ps5-framegen-logs says why.");
 #if !ONE_60 /* the 30->60 module has no overlay */
     if (r == 0 || r == 5)
         sensors_start(pid);

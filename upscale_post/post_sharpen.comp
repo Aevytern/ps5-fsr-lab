@@ -1,0 +1,99 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// step 3, RCAS (FsrRcasF of ffx_fsr1.h, MIT, as our FSR 4 pass runs it) in a mu-law of colour x exposure, the
+// exposure from the scene's mean (FSR's 1 / (9.6 Lavg)), then the scene-linear grade of f4rcas/f4_rcas.comp.
+// The alpha the game wrote stays.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "common.glsl"
+float rcp_medium(float v)
+{
+    const float b = uintBitsToFloat(0x7ef19fffu - floatBitsToUint(v));
+    return b * (-b * v + 2.0);
+}
+float g_e;
+vec3 enc(vec3 x) { return min(log(vec3(1.0) + 150.0 * g_e * max(x, vec3(0.0))) * (1.0 / 8.51788), vec3(1.0)); }
+vec3 dec(vec3 y) { return max(exp(y * 8.51788) - 1.0, vec3(0.0)) * (1.0 / (150.0 * g_e)); }
+vec3 ld(ivec2 p)
+{
+    p = clamp(p, ivec2(0), ivec2(int(pc.w) - 1, int(pc.h) - 1));
+    return enc(imageLoad(cp, p).rgb);
+}
+bool rcas(ivec2 p, out vec3 o)
+{
+    const vec3 b = ld(p + ivec2(0, -1)), d = ld(p + ivec2(-1, 0)), e = ld(p), f = ld(p + ivec2(1, 0)), h = ld(p + ivec2(0, 1));
+    const float bL = b.b * 0.5 + (b.r * 0.5 + b.g), dL = d.b * 0.5 + (d.r * 0.5 + d.g), eL = e.b * 0.5 + (e.r * 0.5 + e.g);
+    const float fL = f.b * 0.5 + (f.r * 0.5 + f.g), hL = h.b * 0.5 + (h.r * 0.5 + h.g);
+    float nz = 0.25 * bL + 0.25 * dL + 0.25 * fL + 0.25 * hL - eL;
+    nz = clamp(abs(nz) * rcp_medium(max(max(max(bL, dL), eL), max(fL, hL)) - min(min(min(bL, dL), eL), min(fL, hL))), 0.0, 1.0);
+    nz = -0.5 * nz + 1.0;
+    const vec3 mn4 = min(min(b, d), min(f, h)), mx4 = max(max(b, d), max(f, h));
+    const float mnL = min(min(bL, dL), min(fL, hL));
+    const float lower = mnL > 0.0 ? clamp(eL / mnL, 0.0, 1.0) : (eL > 0.0 ? 1.0 : 0.0);
+    const vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1e-20)) * lower;
+    vec3 den = 4.0 * mn4 - 4.0;
+    den = mix(den, vec3(-1e-20), lessThan(abs(den), vec3(1e-20)));
+    const vec3 hitMax = (1.0 - mx4) / den;
+    const vec3 lobe3 = max(-hitMin, hitMax);
+    float lobe = max(-0.1875, min(max(lobe3.r, max(lobe3.g, lobe3.b)), 0.0)) * exp2(2.0 * pc.sharp - 2.0);
+    lobe *= nz;
+    const float rcpL = rcp_medium(4.0 * lobe + 1.0);
+    const vec3 c = (lobe * b + lobe * d + lobe * h + lobe * f + e) * rcpL;
+    if (any(isnan(c)) || any(isinf(c)))
+        return false;
+    o = clamp(dec(c), vec3(0.0), vec3(64000.0));
+    return !any(isnan(o));
+}
+vec3 grade(vec3 c, float sm, float con, float vib)
+{
+    c = max(c, vec3(0.0));
+    float L = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    if (!(L > 1e-6) || !(sm > 0.0) || isinf(sm) || isinf(L))
+        return c;
+    const float t = log2(L / sm);
+    const float q = t * (t > 0.0 ? (1.0 / 1.5) : (1.0 / 2.5));
+    const float dt = con * t / (1.0 + q * q);
+    const float g = exp2(dt);
+    c *= g;
+    L *= g;
+    const float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+    const float sat = mx > 0.0 ? (mx - mn) / mx : 0.0;
+    const float hi = 1.0 - clamp((t + dt - 3.0) * (1.0 / 3.0), 0.0, 1.0);
+    return max(vec3(L) + (c - vec3(L)) * (1.0 + vib * (1.0 - sat) * hi), vec3(0.0));
+}
+void main()
+{
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(pc.w) || p.y >= int(pc.h))
+        return;
+    const bool sharp = pc.sharp > 0.0, tint = (pc.grade & 0x1fffffu) != 0u;
+    if (!sharp && !tint)
+        return;
+    float sm = imageLoad(st, ivec2(0, 0)).r;
+    if (!(sm > 0.0) || isinf(sm))
+        sm = 1.0;
+    g_e = 1.0 / (9.6 * sm);
+    const vec4 dst = imageLoad(io, p);
+    vec3 o = imageLoad(cp, p).rgb;
+    bool have = false;
+    vec3 r;
+    // 2026-12-13: enc() tops out at 320 x the scene mean; a brighter texel (a lamp at night) came back cut to that top,
+    // so every light lost its peak and the game's bloom shrank while Sharpness was on (the user: lights far brighter
+    // with it OFF). Such texels keep their own colour; RCAS only works where the encoding holds the real value.
+    const vec3 ec = enc(o);
+    if (sharp && max(ec.r, max(ec.g, ec.b)) < 0.98 && rcas(p, r))
+    {
+        o = r;
+        have = true;
+    }
+    if (tint)
+    {
+        const vec3 g = grade(o, sm, float(pc.grade & 1023u) * 0.001, float((pc.grade >> 10) & 2047u) * 0.001);
+        if (!any(isnan(g)) && !any(isinf(g)))
+        {
+            o = g;
+            have = true;
+        }
+    }
+    if (have)
+        imageStore(io, p, vec4(clamp(o, vec3(0.0), vec3(64000.0)), dst.a));
+}

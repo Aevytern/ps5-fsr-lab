@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Patch>
+  <TitleID>
+    <ID>PPSA38500</ID>
+  </TitleID>
+  <Metadata Title="Grand Theft Auto VI" Name="FSR Lab | 1800p render (3200x1800), 4K output" Note="2026-12-12: render 3200x1800, 4K post chain, GPU budget -512 MiB (room for FSR 4 beside the generators); TAA2U::Update: render scale, post chain 1.0 (4K output)" Author="ps5-fsr-lab" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0107a3e1" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x0107a627" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x0188f3b7" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x068a230e" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x06ba2cf2" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x08880de4" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x088811d7" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x089443a4" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x08f032ec" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x08f03968" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x0a165728" Value="0000e0b900000000" />
+      <Line Type="bytes" Address="0x0420fb71" Value="00400000" />
+      <Line Type="bytes" Address="0x0420fb76" Value="00400000" />
+      <Line Type="bytes" Address="0x066e6bc5" Value="b88557553fc5f96ec0eb370f1f4000" />
+      <Line Type="bytes" Address="0x066eadc0" Value="48b88557553f0000803f48898790000000c3" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="FSR Lab | 1440p render (2560x1440), 4K output" Note="2026-12-12: render 2560x1440, 4K post chain, room for FSR 3.1; TAA2U::Update: render scale, post chain 1.0 (4K output)" Author="ps5-fsr-lab" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0107a3e1" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x0107a627" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x0188f3b7" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x068a230e" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x06ba2cf2" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x08880de4" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x088811d7" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x089443a4" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x08f032ec" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x08f03968" Value="0000c0e200000000" />
+      <Line Type="bytes" Address="0x0a165728" Value="0000e0d900000000" />
+      <Line Type="bytes" Address="0x0420fb71" Value="50350000" />
+      <Line Type="bytes" Address="0x0420fb76" Value="50350000" />
+      <Line Type="bytes" Address="0x066e6bc5" Value="b8abaa2a3fc5f96ec0eb370f1f4000" />
+      <Line Type="bytes" Address="0x066eadc0" Value="48b8abaa2a3f0000803f48898790000000c3" />
+    </PatchList>
+  </Metadata>
+</Patch>

@@ -22,8 +22,8 @@
 #define CAL_N 3   /* slots, at most */
 #define CAL_MIN 2 /* fewer fit: as many as did, down to this */
 #define CAL_TRIES 12
-#define CAL_MAX_W 2560u
-#define CAL_MAX_H 1440u
+#define CAL_MAX_W 3200u 
+#define CAL_MAX_H 1800u
 #define CAL_MV_BYTES ((size_t)CAL_MAX_W * CAL_MAX_H * 8u)
 #define CAL_FLIPS 16
 

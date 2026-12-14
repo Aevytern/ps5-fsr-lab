@@ -48,7 +48,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 /* the ring's layout: 2560x1440, the largest render (the game never renders above the size it launched with, and this
  * is its launch size at a 1440p output). A smaller render fills the top-left pc.rw x pc.rh of each slot, the keys and
  * the images; the stride stays RW. */
-const uint RW = 2560u, RH = 1440u, RN = RW * RH;
+const uint RW = 3200u, RH = 1800u, RN = RW * RH; /* 1800p+ */
 const float NEAR = 0.05;
 
 layout(push_constant) uniform PC

@@ -425,12 +425,18 @@ static void post_rcas_defer(VkDevice device, VmaAllocator allocator)
 }
 static void post_rcas_poll(void)
 {
-    const int rcas = sw_on("/data/ps5-fg-rcas-high") ? 3
-                   : sw_on("/data/ps5-fg-rcas-med") ? 2
-                   : sw_on("/data/ps5-fg-rcas-low") ? 1 : 0;
-    const int color = sw_on("/data/ps5-fg-color-cinema") ? 3
-                    : sw_on("/data/ps5-fg-color-vivid") ? 2
-                    : sw_on("/data/ps5-fg-color-subtle") ? 1 : 0;
+    int rcas = sw_on("/data/ps5-fg-rcas-high") ? 3
+             : sw_on("/data/ps5-fg-rcas-med") ? 2
+             : sw_on("/data/ps5-fg-rcas-low") ? 1 : 0;
+    int color = sw_on("/data/ps5-fg-color-cinema") ? 3
+              : sw_on("/data/ps5-fg-color-vivid") ? 2
+              : sw_on("/data/ps5-fg-color-subtle") ? 1 : 0;
+    /* (2026-12-12) the upscaler stage already sharpens and grades, once, in every mode (the FSR 4 chain's rcas
+     * pass, upscale_post.inc for GAME TAA and FSR 3.1). This pass ran on top only while frames were generated: the
+     * picture was sharpened and graded twice - over-sharpened thin things (wires, leaves) flickered with frame
+     * generation on */
+    if (g_f31_ready && g_op_ready)
+        rcas = 0, color = 0;
     if ((rcas || color) && !g_post_tried && g_post_dev != VK_NULL_HANDLE)
     {
         g_post_tried = true;

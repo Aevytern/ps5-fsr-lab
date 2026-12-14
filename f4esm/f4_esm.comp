@@ -1,0 +1,34 @@
+#version 460
+// (2026-12-12) the exposure smoothed over time, after the SPD pass (bb00) and before the network.
+// The SPD pass measures the frame's exposure anew every frame; a frame that jumps (night lights, a bright sign
+// entering the view) changes the scale the network stores its history in, and the picture flickers. Here
+// the exposure moves towards the measured one 1/16 of
+// the way a frame in the log domain; a reset (a cut) takes the measured value at once.
+//   binding 0: the exposure image the chain reads (2x1 r32f, texel 0) - read, then overwritten smoothed
+//   binding 1: our state (1x1 r32f): the last smoothed exposure (0 after a clear)
+//   binding 2: the chain's constants (the MLSR struct: reset at byte 72)
+layout(local_size_x = 1, local_size_y = 1) in;
+layout(set = 0, binding = 0, r32f) uniform image2D expo;
+layout(set = 0, binding = 1, r32f) uniform image2D state;
+layout(set = 0, binding = 2, std140) uniform U
+{
+    uvec4 w[7];
+} ubo;
+void main()
+{
+    if (gl_GlobalInvocationID.x != 0u || gl_GlobalInvocationID.y != 0u)
+        return;
+    const float target = imageLoad(expo, ivec2(0, 0)).r;
+    const float prev = imageLoad(state, ivec2(0, 0)).r;
+    const bool reset = ubo.w[4].z != 0u; // word 18 (byte 72)
+    const bool tok = target > 0.0 && !isinf(target);
+    const bool pok = prev > 0.0 && !isinf(prev) && prev < 1.0e6;
+    float ev = tok ? target : (pok ? prev : 1.0);
+    if (tok && pok && !reset)
+    {
+        const float n = prev * sqrt(sqrt(sqrt(sqrt(target / prev))));
+        ev = (n > 0.0 && !isinf(n)) ? n : target;
+    }
+    imageStore(expo, ivec2(0, 0), vec4(ev));
+    imageStore(state, ivec2(0, 0), vec4(ev));
+}

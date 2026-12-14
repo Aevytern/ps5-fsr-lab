@@ -904,11 +904,24 @@ dyn_done:
 
     /* ---- permissions: whole-region RWX (data writable AND executable, for the driver's globals) ---- */
     {
-        const int mp = kernel_mprotect(pid, (intptr_t)ldbase, total_size, PROT_READ | PROT_WRITE | PROT_EXEC);
-        out("  mprotect whole region %#lx..%#lx RWX -> %d\n", (unsigned long)ldbase,
-            (unsigned long)(ldbase + total_size), mp);
-        if (mp != 0)
-            out("  WARNING: whole-region mprotect failed\n");
+        /* 2026-12-13: this call fails now and then (-1, about one first-world entry in three on a fresh install) and
+         * then succeeds when asked again; going on after a failure jumped the game into a region that was not
+         * executable - the game closed ("marker NOT present"). Ask again; if it never succeeds, leave the game
+         * running without the module (restore) instead of crashing it. */
+        int mp = -1, tries = 0;
+        for (; tries < 40 && mp != 0; tries++) {
+            if (tries)
+                sleep_ms(50);
+            if (proc_stopped(pid) < 0)
+                break;
+            mp = kernel_mprotect(pid, (intptr_t)ldbase, total_size, PROT_READ | PROT_WRITE | PROT_EXEC);
+        }
+        out("  mprotect whole region %#lx..%#lx RWX -> %d (%d tr%s)\n", (unsigned long)ldbase,
+            (unsigned long)(ldbase + total_size), mp, tries, tries == 1 ? "y" : "ies");
+        if (mp != 0) {
+            out("ABORT: the region could not be made executable - the game keeps running without the module\n");
+            goto restore;
+        }
     }
 
 #if RUN_ENTRY

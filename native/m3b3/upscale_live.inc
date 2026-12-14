@@ -574,7 +574,7 @@ static int ul_fx_check(bool frame)
         const uint64_t er = ul_tex_entry(rt, 0), eo = er ? ul_tex_entry(ot, ul_q(rt + 0x18)) : 0;
         if (!er || !eo)
         {
-            if (!frame && g_ul_fx_said != resets && g_ul_applied != UL_KEEP)
+            if (!frame && g_ul_fx_said != resets && (g_ul_applied != UL_KEEP || !g_ul_on))
             {
                 g_ul_fx_said = resets;
                 flog(UL_LOG, "upscale: the L3+R3 effect's %s images were not found (eboot +0xe7c5590: %#llx / %#llx, "
@@ -1002,7 +1002,7 @@ static uint64_t g_ul_fx_epoch = 0; /* the reset epoch (ul_fxo_epoch) the last ch
  * (ul_fxo_*) keeps the stricter gate */
 static bool ul_fx_frame_ok(void)
 {
-    return __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE) && g_ul_applied != UL_KEEP &&
+    return (!__atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE) || g_ul_applied != UL_KEEP) &&
            *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING == 0 && *(volatile uint8_t *)(uintptr_t)UL_IN_RESET == 0;
 }
 static void ul_fx_frame(void)
@@ -1195,6 +1195,13 @@ static void ul_poll(void)
     if (!__atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE))
     {
         ul_fxo_reset_due("the Upscaler hook is out"); /* the L3+R3 effect's own memory */
+        /* the render is set by the XML at boot (render != output from launch), so the effect's pair needs the
+         * re-point without the hook as well */
+        if (*(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING == 0 && *(volatile uint8_t *)(uintptr_t)UL_IN_RESET == 0)
+        {
+            ul_fx_say();
+            ul_fx_check(false);
+        }
         return;
     }
     const uint32_t m = g_ul_removing || g_ul_stuck ? (uint32_t)UL_KEEP : ul_switch_mode();

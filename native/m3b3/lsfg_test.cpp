@@ -1693,7 +1693,7 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
      * before the fault names the broken step. */
     lsfg_mark(81);
     {
-        void *stk = malloc(32u * 1024u * 1024u);
+        void *stk = malloc(192u * 1024u * 1024u); /* FSR 4 arena (bc250 pass 9 needs more than 192) */
         pthread_attr_t attr;
         int rc_set = -99, rc_create = -99;
         pthread_t th = {};
@@ -1713,7 +1713,7 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
          * own 32 MiB compile stacks then found no room in the heap's chunk on 13.00). It becomes the heap's arena
          * for small blocks while shaders are compiled (heap.cpp, lsfg_heap_scope). */
         if (stk)
-            lsfg_heap_arena(stk, 32u * 1024u * 1024u);
+            lsfg_heap_arena(stk, 192u * 1024u * 1024u); 
     }
 
     /* 1. load the driver's global vk* functions, then create the instance */

@@ -1,0 +1,45 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// step 2, the scene's mean luminance (the grade's pivot and the sharpening's scale), smoothed 1/8 a frame.
+// One workgroup, 32 x 32 cells of 4 x 4 samples.
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "common.glsl"
+shared float part[1024];
+void main()
+{
+    if (gl_GlobalInvocationID.x >= 8u || gl_GlobalInvocationID.y >= 8u)
+        return;
+    const int t = int(gl_GlobalInvocationID.y) * 8 + int(gl_GlobalInvocationID.x);
+    const ivec2 s = ivec2(int(pc.w), int(pc.h));
+    for (int k = 0; k < 16; k++)
+    {
+        const int cell = t * 16 + k;
+        const ivec2 q0 = ivec2(cell & 31, cell >> 5);
+        float sum = 0.0;
+        for (int j = 0; j < 4; j++)
+            for (int i = 0; i < 4; i++)
+            {
+                ivec2 q = ivec2((vec2(q0 * 4 + ivec2(i, j)) + vec2(0.5)) * vec2(s) * (1.0 / 128.0));
+                q = clamp(q, ivec2(0), s - ivec2(1));
+                float l = dot(imageLoad(cp, q).rgb, vec3(0.2126, 0.7152, 0.0722));
+                if (!(l >= 0.0) || isinf(l))
+                    l = 0.0;
+                sum += min(l, 65504.0);
+            }
+        part[cell] = sum * (1.0 / 16.0);
+    }
+    barrier();
+    if (t != 0)
+        return;
+    float sum = 0.0;
+    for (int i = 0; i < 1024; i++)
+        sum += part[i];
+    const float mean = sum * (1.0 / 1024.0);
+    float sm = imageLoad(st, ivec2(0, 0)).r;
+    const bool bad = !(sm > 0.0) || isinf(sm) || sm > 1.0e5;
+    if (mean > 0.0 && !isinf(mean))
+        sm = (bad || pc.reset != 0u) ? mean : mix(sm, mean, 0.125);
+    else if (bad)
+        sm = 1.0;
+    imageStore(st, ivec2(0, 0), vec4(sm));
+}

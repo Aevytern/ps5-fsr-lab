@@ -410,3 +410,18 @@ static void lsfg_hdr_counters_append(void)
          (unsigned long long)g_lh_nopath, (unsigned long long)g_lh_pending, __builtin_popcount(g_lh_installed), LH_BUDGET,
          g_lh_state == 1 ? "ready" : g_lh_state < 0 ? "UNAVAILABLE" : "not needed yet");
 }
+
+/* (fsr31up.inc) lend the driver's raw-view slots to the FSR 3.1 upscaler while it records, then take them back */
+static uint32_t g_f31_lh_saved = 0, g_f31_lh_saved_fmt = 0;
+static void f31_lh_park(void)
+{
+    g_f31_lh_saved = g_lh_installed;
+    g_f31_lh_saved_fmt = g_lh_installed_fmt;
+    if (g_lh_installed)
+        lh_install(0, 0);
+}
+static void f31_lh_unpark(void)
+{
+    if (g_f31_lh_saved)
+        lh_install(g_f31_lh_saved, g_f31_lh_saved_fmt);
+}

@@ -18,6 +18,7 @@
  *         while not limiter-bound, bumps extra_margin (+1 ms, up to +6 ms), decaying slowly when clean.
  *      5. NEVER waits on g_chain_marker or g_present_done (frame k's inline FG chain runs in frame k+1's DCB). */
 
+static uint64_t snap_period(void); /* loop_label_inline.inc, the even lock */
 static volatile bool g_al_on = false;
 static bool g_al_prev_on = false;
 
@@ -166,7 +167,7 @@ static void antilag_on_pad_pre(int32_t handle, bool menu_open)
     /* 2. Limiter deadline for next flip (seq + 1) */
     uint64_t due_flip = 0;
     const uint64_t last_flip = __atomic_load_n(&g_last_flip_tsc, __ATOMIC_ACQUIRE);
-    const uint64_t period = g_period_ticks;
+    const uint64_t period = snap_period(); /* the even lock period (loop_label_inline.inc) */
     if (last_flip != 0 && period != 0 && now >= last_flip && TSC_NS(last_flip, now) < 150000000ull)
         due_flip = last_flip + period;
 

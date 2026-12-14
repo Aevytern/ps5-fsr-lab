@@ -1,0 +1,13 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// (2026-12-12) Sharpness / Color & contrast for GAME TAA and FSR 3.1 - step 1, the picture copied (RCAS
+// reads neighbours, so it cannot read the image it writes)
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "common.glsl"
+void main()
+{
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(pc.w) || p.y >= int(pc.h))
+        return;
+    imageStore(cp, p, imageLoad(io, p));
+}

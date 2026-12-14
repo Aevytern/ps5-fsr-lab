@@ -497,11 +497,41 @@ static volatile uint64_t g_real_ivl_ticks = 0; /* the game's real-frame interval
 static uint64_t g_vrr_grid = 0;                /* tsc() the previous block's first flip was due or sent (present thread) */
 static uint64_t g_vrr_blocks = 0, g_vrr_grid_waits = 0, g_vrr_grid_wait_ns = 0, g_vrr_resyncs = 0;
 
+/* ---- (2026-12-13) the even lock ("snap") ----
+ * The limiter's period is (gens + 1) vblanks, each frame on screen for one. A game slower than that (FSR 4 at 1800:
+ * ~48 ms against 40 -> 120's 25 ms) was spread over its own interval: 3 frames 16 ms apart on an 8.3 ms grid, shown
+ * for 2 or 3 vblanks by turns - an uneven picture that makes thin moving things (wires, leaves) shimmer. When the
+ * game's own work fits a whole multiple m of the period with at most 12 % to spare, the limiter holds it to m periods:
+ * every frame on screen for exactly m vblanks (48 ms -> 50 ms: an even 60 on 120 Hz). Its own work = the frame's
+ * interval minus the limiter's wait in it, so a game that gets faster leaves the lock by itself.
+ * /data/ps5-fg-nosnap (live) turns it off. */
+static volatile bool g_snap_off = false;
+static volatile uint64_t g_game_work_ticks = 0; /* the game's own frame work, smoothed (flip_hook writes it) */
+static uint64_t g_snap_now = 0, g_snap_changes = 0;
+static uint64_t g_snap_wait = 0; /* the limiter's wait in the last frame (ticks): not the game's own work */
+static uint64_t snap_period(void)
+{
+    const uint64_t p = g_period_ticks, w = g_game_work_ticks;
+    uint64_t q = p;
+    if (!g_snap_off && p && w && !g_hold2 && w > p + p / 10)
+    {
+        const uint64_t m = (w + p - 1) / p;
+        if (m >= 2 && m <= 3 && w * 100 >= p * m * 88)
+            q = p * m;
+    }
+    if (q != g_snap_now)
+    {
+        g_snap_now = q;
+        g_snap_changes++;
+    }
+    return q;
+}
+
 /* the interval a block is spread over: the game's measured one, but never under the limiter's period (a game that
  * runs faster is held to it) and not more than 3 periods (a stall is no cadence) */
 static uint64_t vrr_ivl_ticks(void)
 {
-    const uint64_t p = g_period_ticks;
+    const uint64_t p = snap_period();
     uint64_t ivl = g_real_ivl_ticks;
     if (ivl < p)
         ivl = p;
@@ -934,6 +964,14 @@ static void poll_live_switches(void)
             flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: even pacing %s\n", off ? "OFF (the vblank spacing)" : "on (automatic)");
         }
     }
+    { /* the even lock (snap_period); /data/ps5-fg-nosnap turns it off, live */
+        const bool off = sw_on("/data/ps5-fg-nosnap");
+        if (off != g_snap_off)
+        {
+            g_snap_off = off;
+            flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: even lock %s\n", off ? "OFF" : "on");
+        }
+    }
     {
         const bool off = sw_on("/data/ps5-fg-noflipspace");
         if (off != g_space_off)
@@ -1025,7 +1063,7 @@ static void poll_live_switches(void)
                                                                   : "live: capture NOT armed (no staging buffers)\n");
             g_capture_flag_seen = cap;
         }
-        else
+        else if (!(cap && g_cap_write_req)) /* not seen while a set is written - it arms right after */
             g_capture_flag_seen = cap;
     }
     {
@@ -1171,6 +1209,12 @@ static void label_counters_append(void)
              g_tsc_hz ? (double)pace_gap_ticks() * 1000.0 / (double)g_tsc_hz : 0.0, (unsigned long long)g_vrr_blocks,
              (unsigned long long)g_vrr_grid_waits, (unsigned long long)(g_vrr_grid_wait_ns / 1000000ull),
              (unsigned long long)g_vrr_resyncs);
+        flog("/data/ps5-framegen-logs/ps5-lsfg-run.txt",
+             "even lock: %s | the game's own work %.2f ms, lock period %.2f ms (limiter %.2f ms), changes %llu\n",
+             g_snap_off ? "OFF (switch)" : (g_snap_now && g_snap_now != g_period_ticks ? "LOCKED" : "not needed"),
+             g_tsc_hz ? (double)g_game_work_ticks * 1000.0 / (double)g_tsc_hz : 0.0,
+             g_tsc_hz ? (double)g_snap_now * 1000.0 / (double)g_tsc_hz : 0.0,
+             g_tsc_hz ? (double)g_period_ticks * 1000.0 / (double)g_tsc_hz : 0.0, (unsigned long long)g_snap_changes);
     }
 }
 
@@ -1295,6 +1339,14 @@ static void es_build(uint64_t frame)
         return;
     }
     const uint32_t n = ps5vk_ps5_build_inline(cmd, s.buf, ES_MAX_WORDS, nullptr, 0, (uint32_t *)g_es_marker, (uint32_t)frame);
+    {
+        static uint32_t es_words_max = 0; 
+        if (n > es_words_max + 64u)
+        {
+            es_words_max = n;
+            flog("/data/ps5-framegen-logs/ps5-worker.txt", "early snapshot: block of frame %llu: %u words (new largest)\n", (unsigned long long)frame, n);
+        }
+    }
     if (n == 0)
     {
         g_es_build_fails++;
@@ -1545,6 +1597,13 @@ static void present_now(const present_job &j)
             else
                 g_cap_have = 0;
         }
+#if G6_FSR3
+        if (g_f4_snap > 0) /* fsr4up.inc's picture check */
+        {
+            g_f4_snap = 0;
+            capture_image(j.real, j.seq, g_f4_state == 2 && g_f4_use ? "fsr4" : "fsr31", j.gens, j.target);
+        }
+#endif
         if (__atomic_load_n(&g_ui_real_left, __ATOMIC_ACQUIRE) > 0)
         {
             capture_image(j.real, j.seq, "real", j.gens, j.target);
@@ -1582,6 +1641,7 @@ static void present_now(const present_job &j)
     {
         g_cap_have = 0;
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: capture gave up (no complete real / generated / real set in %d blocks)\n", CAPTURE_TRIES);
+        (void)rmdir("/data/ps5-fg-capture"); /* the scripts see it gave up; a new folder tries again */
     }
     g_pace_prev = 0;
     __atomic_store_n(&g_present_done, j.seq, __ATOMIC_RELEASE);
@@ -1600,6 +1660,7 @@ static void cap_write_set(void)
     else
         capture_image(g_cap_img[1], g_cap_set_seq, "gen1of2", g_cap_set_gens, g_cap_set_target);
     capture_image(g_cap_img[1 + g_cap_set_gens], g_cap_set_seq, "real", g_cap_set_gens, g_cap_set_target);
+    (void)rmdir("/data/ps5-fg-capture"); /* done - the next folder arms the next set */
     flog("/data/ps5-framegen-logs/ps5-worker.txt", "live: capture done (%llu images, written in %llu ms off the present thread)\n",
          (unsigned long long)g_capture_index, (unsigned long long)(TSC_NS(t0, tsc()) / 1000000ull));
 }
@@ -1875,6 +1936,10 @@ static void worker_frame(const label_slot &f, uint64_t seq, bool first)
         g_rate_rc = sceVideoOutSetFlipRate(h, g_hold2 ? 1 : 0); /* 2 vblanks a flip while 30 -> 60 is held */
         g_rate_calls++;
     }
+#if G6_MVFG
+    if (g_gens == 0) /* Mode OFF keeps the early block (the FSR 3.1 / FSR 4 upscaler) in the game's stream */
+        es_build(seq + 2);
+#endif
     if (f.gpu_flip)
     {
         gpu_flip_frame(f, seq);
@@ -2072,7 +2137,15 @@ static bool off_direct_ok(void)
 }
 
 typedef uint64_t (*fn6)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+static uint64_t flip_hook_inner(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f);
+static uint64_t g_flip_exit_tsc = 0; /* when the hook last returned to the game (snap_period) */
 static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
+{
+    const uint64_t r = flip_hook_inner(a, b, c, d, e, f);
+    g_flip_exit_tsc = tsc();
+    return r;
+}
+static uint64_t flip_hook_inner(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
     if (g_loop_ready && !g_stopped)
     {
@@ -2080,7 +2153,18 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
         /* our base-rate lock (the handle's flip rate is every vblank while the loop runs) */
         const uint64_t now = tsc();
         const uint32_t al_lbl_entry = __atomic_load_n(&g_al_on, __ATOMIC_ACQUIRE) ? al_read_label() : 0u;
-        const uint64_t al_due_prev = g_last_flip_tsc != 0 ? g_last_flip_tsc + g_period_ticks : 0ull;
+        {
+            static uint64_t pe = 0; /* the previous entry */
+            if (pe && now > pe && g_period_ticks && now - pe <= g_period_ticks * 4)
+            {
+                const uint64_t dd = now - pe, dw = dd > g_snap_wait ? dd - g_snap_wait : dd, cur = g_game_work_ticks;
+                g_game_work_ticks = cur ? (uint64_t)((int64_t)cur + ((int64_t)dw - (int64_t)cur) / 8) : dw;
+            }
+            pe = now;
+            g_snap_wait = 0;
+        }
+        const uint64_t per = snap_period(); /* the even lock */
+        const uint64_t al_due_prev = g_last_flip_tsc != 0 ? g_last_flip_tsc + per : 0ull;
         antilag_on_flip_entry(now, g_flip_seq, al_lbl_entry, al_due_prev);
         if (g_loop_start_tsc == 0)
             g_loop_start_tsc = now;
@@ -2094,7 +2178,7 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
             {
                 /* the game's real-frame interval (entry to entry), smoothed 1/8; a stall or a double call is no sample */
                 const uint64_t d = now - prev_entry;
-                if (g_period_ticks != 0 && d >= g_period_ticks / 2 && d <= g_period_ticks * 3)
+                if (g_period_ticks != 0 && d >= g_period_ticks / 2 && d <= g_period_ticks * 4)
                 {
                     const uint64_t cur = g_real_ivl_ticks;
                     g_real_ivl_ticks = cur ? (uint64_t)((int64_t)cur + ((int64_t)d - (int64_t)cur) / 8) : d;
@@ -2104,7 +2188,7 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
         }
         if (g_last_flip_tsc != 0)
         {
-            const uint64_t due = g_last_flip_tsc + g_period_ticks;
+            const uint64_t due = g_last_flip_tsc + per;
             if (now < due)
             {
                 for (;;)
@@ -2118,6 +2202,7 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
                     else
                         __asm__ volatile("pause");
                 }
+                g_snap_wait = tsc() - now; /* snap_period counts the game's own work without it */
                 g_limit_wait_ns += TSC_NS(now, tsc());
                 g_limited++;
                 g_last_flip_tsc = due;
@@ -2126,7 +2211,7 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
                 /* build 13: a frame that is a little late keeps its place on the 40 fps grid, so the next one may come
                  * sooner and the average stays 40 while the game has time to spare (before, every late frame moved the
                  * grid: 39.2 fps with 5 ms to spare). More than half a period late: start a new grid. */
-                g_last_flip_tsc = (now - due) < g_period_ticks / 2 ? due : now;
+                g_last_flip_tsc = (now - due) < per / 2 ? due : now;
         }
         else
             g_last_flip_tsc = now;

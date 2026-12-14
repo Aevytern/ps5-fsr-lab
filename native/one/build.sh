@@ -98,7 +98,7 @@ if [ "$TESTER" = 1 ]; then
   OUT="${OUT%.elf}-tester.elf"; DEFS="$DEFS -DONE_TESTER=1 -DM3B3C_EMBED_DLL=0"; DLLO=()
   # no user name in a build for others: the module copy is scrubbed (scrub.py), the result is checked below
   T="$HERE/tester-obj-$VARIANT"; mkdir -p "$T"
-  python3 "$HERE/scrub.py" "$VKBIN" "$T/vk.bin" "$(whoami)"
+  python3 "$HERE/scrub.py" "$VKBIN" "$T/vk.bin" "zq9nouser7x"
   (cd "$T" && "$LLD_BIN" -m elf_x86_64 -r -b binary -o vk_blob.o vk.bin)
   VKBIN="$T/vk.bin"; VKO="$T/vk_blob.o"
 fi
@@ -113,5 +113,5 @@ rm -f "$HERE/$OUT"
   "$HERE/ps5fg.c" "$HERE/part_m2inj.c" "$HERE/part_m3b3c.c" "$VKO" ${DLLO[@]+"${DLLO[@]}"} \
   2>&1 | grep -v 'no version information' || true
 test -s "$HERE/$OUT" || { echo "BUILD FAILED: $OUT"; exit 1; }
-if [ "$TESTER" = 1 ]; then python3 "$HERE/scrub.py" --check "$HERE/$OUT" "$(whoami)" || { rm -f "$HERE/$OUT"; exit 1; }; fi
+if [ "$TESTER" = 1 ]; then python3 "$HERE/scrub.py" --check "$HERE/$OUT" "zq9nouser7x" || { rm -f "$HERE/$OUT"; exit 1; }; fi
 echo "$OUT $(sha256_short "$HERE/$OUT") ($(file_size "$HERE/$OUT") bytes); module $(sha256_short "$VKBIN")"

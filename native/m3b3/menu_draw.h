@@ -34,7 +34,7 @@
 #define MD_TILE_TEXELS 16384u
 #define MD_BUF_TPR 30u /* tiles in a display-buffer row (3840 / 128) */
 #ifndef MD_VERSION
-#define MD_VERSION "V0.10 TEST 2"
+#define MD_VERSION "V0.1" /* ps5-fsr-lab */
 #endif
 #ifndef G6_FSR3
 #define G6_FSR3 1 /* PC menu_preview.cpp builds without g6_build_config.h */
@@ -143,16 +143,21 @@ enum
  * MD_UPS_PICK + 1, and its switch in menu.inc. */
 enum
 {
-    UPS_OFF,  /* the game's upscaler as shipped: no hook in it (the default) */
-    UPS_TAA,  /* the game's own TAA upscaler, with the live render resolution (/data/ps5-fg-upscaler-taa) */
+    UPS_OFF,  /* GAME TAA - the game's own TAA, our upscalers off (/data/ps5-fg-fsr31-off) */
+    UPS_F31,  /* AMD FSR 3.1 upscaling (/data/ps5-fg-fsr4-off) */
+    UPS_F4,   /* AMD FSR 4, the full INT8 model (/data/ps5-fsr4) */
+    UPS_AUTO, /* (2026-12-13) FSR 4 without generated frames, FSR 3.1 with them (/data/ps5-fg-upscaler-auto) */
     UPS_PSSR, /* PSSR, kept on a PS5 Pro (/data/ps5-fg-keep-pssr): shown only */
     UPS_COUNT
 };
-#define MD_UPS_PICK 2
-static const char *const MD_UPS_NAMES[UPS_COUNT] = {"OFF", "GAME TAA", "PSSR"};
+#define UPS_TAA 99 /* Sword's live GAME TAA (upscale_live) is not used here: the render is chosen at launch */
+#define MD_UPS_PICK 3 /* (2026-12-13) AUTO left the row - GAME TAA, FSR 3.1, FSR 4 */
+static const char *const MD_UPS_NAMES[UPS_COUNT] = {"GAME TAA", "FSR 3.1", "FSR 4", "AUTO", "PSSR"};
 static const char *const MD_UPS_HELP[UPS_COUNT] = {
-    "The game’s upscaler as shipped, nothing changed in it.\nEach launch starts here unless Keep after restart is ON.",
-    "The game’s own TAA upscales from the render resolution\nbelow, until the game closes. OFF: native at once.",
+    "The game’s own TAA, as shipped. Applies at once.\nSharpness and Color work here too.",
+    "AMD FSR 3.1 upscaling from the render resolution\nbelow to 4K. Applies at once.",
+    "AMD FSR 4 (the full model) from the render below to\n4K, with Sharpness and Color. Applies at once.",
+    "FSR 4 while no frames are generated, FSR 3.1 while\nthey are: a faster game, less lag. Applies at once.",
     "PSSR, kept on this PS5 Pro (/data/ps5-fg-keep-pssr).\nShown only: it cannot be changed here."};
 /* a Pro's Upscaler row (IT_TAAMODE shown as "Upscaler"): PSSR 35% or GAME TAA, changed at the next launch */
 static const char *const MD_UPS_PRO_NEXT_HELP[2] = {
@@ -178,11 +183,11 @@ struct md_item
     bool info = false;             /* an action row that only tells something: no chevron */
     bool greyed = false;           /* shown, not changeable now (help says why) */
 };
-static const char *const MD_GEN_NAMES[3] = {"MOTION", "LSFG", "FSR3"};
+static const char *const MD_GEN_NAMES[3] = {"FSR3", "LSFG", "FSR3"}; /* slot 0 (MOTION) is never picked here */
 static const md_item MD_IT[IT_COUNT] = {
     {"★", "Preset", 0, {}, ""}, /* values and help from md_state: the built-in presets and the players' own */
     {"⚡", "Mode", 5, {"40→120", "60→120", "30→60", "UNLOCKED", "OFF", "OTHER"}, ""}, /* help: MD_MODE_HELP */
-    {"✦", "Generator", G6_FSR3 ? 3 : 2, {"MOTION", "LSFG", "FSR3"}, ""},  /* help: MD_GEN_HELP */
+    {"✦", "Generator", G6_FSR3 ? 3 : 2, {"FSR3", "LSFG", "FSR3"}, ""},  /* help: MD_GEN_HELP; slot 0 is skipped */
     {"◈", "Sharpness", 4, {"OFF", "LOW", "MED", "HIGH"},
      "FidelityFX RCAS sharpening on real & generated frames.\nSkips HUD elements. Applies at once (SDR + HDR)."},
     {"☀", "Color & contrast", 4, {"OFF", "SUBTLE", "VIVID", "CINEMA"},
@@ -195,13 +200,13 @@ static const md_item MD_IT[IT_COUNT] = {
     {"✂", "Scene changes", 2, {"REAL", "BLEND", "MIXED"},
      "Menus, pauses and camera cuts: REAL shows the real\nframe, BLEND generates frames across them anyway."},
     {"◉", "Character guard", 2, {"ON", "OFF"},
-     "The player from the real frame inside their outline:\nno ghosting around them. MOTION (SDR) and LSFG."},
+     "The player from the real frame inside their outline:\nno ghosting around them. LSFG only."},
     {"≋", "LSFG flow scale", 4, {"AUTO", "50%", "75%", "100%"},
      "LSFG’s optical-flow resolution: lower is faster.\nApplies at the next launch."},
     {"☀", "LSFG in HDR", 2, {"OFF", "ON"}, "Lets LSFG run with HDR output.\nExperimental: tested on a base PS5 only."},
     {"✚", "Save as preset", 0, {}, ""}, /* help from md_state */
-    {"▤", "Overlay", 4, {"OFF", "STATS", "GAME FPS", "BOTH"},
-     "STATS: fps, temperatures, clocks, fan, APU watts (at once).\nGAME FPS: the game’s own counter (next launch)."},
+    {"▤", "Overlay", 2, {"OFF", "STATS"}, /* (2026-12-13) the game's own counter left the row */
+     "STATS: fps, temperatures, clocks, fan, APU watts.\nApplies at once."},
     {"≈", "Motion blur", 2, {"ON", "OFF"}, "OFF: no blur smearing the generated frames.\nApplies at the next launch."},
     {"⇥", "Skip intro logos", 2, {"OFF", "ON"},
      "Skips the logo movie at startup (ZiZc3’s patch).\nApplies at the next launch."},
@@ -232,7 +237,7 @@ static const md_item MD_IT[IT_COUNT] = {
      "The season follows the story chapter, not winter all\ngame (VI-Patch’s fix). Next launch; Dynamic weather off."},
 };
 /* the Render resolution row's values, the highest first: the row starts at the one the game launched with */
-static const char *const MD_RENDER_VALS[3] = {"1440P", "1080P", "720P"};
+static const char *const MD_RENDER_VALS[3] = {"1800P", "1440P", nullptr}; /* for the next launch, 1800P first */
 /* the help of the rows whose values differ most: one a value */
 static const char *const MD_MODE_HELP[6] = {
     "40 real fps, 2 generated after each: 120 Hz output.\nA 120 Hz screen. Applies at once.",
@@ -242,7 +247,7 @@ static const char *const MD_MODE_HELP[6] = {
     "No frame generation: the game’s own 30 fps, real\nframes only. The frame rate: at the next launch.",
     "Your /data switches make a mix no mode stands for.\nLeft / right picks a mode."};
 static const char *const MD_GEN_HELP[3] = {
-    "The game’s own motion vectors: the sharpest picture.\nThe character guard (Tuning) keeps the player clean.",
+    "AMD FidelityFX FSR 3.1 frame generation: sharp, and\nnative in HDR.",
     "Lossless Scaling’s frame generation: the cleanest HUD\nand menus. Its flow scale (Tuning) sets its cost.",
     "AMD FidelityFX FSR 3.1 frame generation: sharp, and\nnative in HDR."};
 static const char *const MD_HUD_HELP[4] = {
@@ -326,14 +331,11 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
         }
         else if (id == IT_RENDER)
         {
-            const int top = s.render_top > 0 && s.render_top < 3 ? s.render_top : 0;
-            it.nvals = 3 - top;
+            it.nvals = 2; /* 1440P / 1800P, at the next launch */
             for (int j = 0; j < MD_MAX_VALS; j++)
-                it.vals[j] = j < it.nvals ? MD_RENDER_VALS[top + j] : nullptr;
-            if (s.render_off)
-                it.greyed = true, it.help = s.pro && s.v[IT_UPSCALER] == UPS_PSSR ? MD_RENDER_PSSR_PRO_HELP : MD_RENDER_OFF_HELP;
-            else if (s.render_help)
-                it.help = s.render_help;
+                it.vals[j] = j < 2 ? MD_RENDER_VALS[j] : nullptr;
+            it.greyed = false;
+            it.help = "The render size from the next launch: restart the\ngame to apply. 1440P is faster, 1800P sharper.";
         }
         else if (id == IT_UPSCALER) /* the ones past MD_UPS_PICK: shown only */
         {
@@ -395,10 +397,10 @@ static void md_build_pages(const md_state &s)
      * greyed with the reason (md_page_set) */
     int up[6], m = 0;
     up[m++] = s.pro && (s.pro_taa || s.v[IT_UPSCALER] == UPS_PSSR) ? IT_TAAMODE : IT_UPSCALER;
-    up[m++] = IT_OUTPUT;
+    /* no Output row (4K output is fixed by the render entry) */
     if (s.render_top >= 0)
         up[m++] = IT_RENDER, up[m++] = IT_LODBIAS; /* #195: texture detail, with the live render only */
-    up[m++] = IT_ULKEEP;
+    /* no Keep row (our render pick stays by itself) */
     md_page_set(4, up, m, s);
 }
 /* the row an item is on (-1: not on that page now) */
@@ -759,13 +761,13 @@ static void md_render(uint16_t *cv, const md_view &v)
 
     /* header: title, subtitle, sparkle */
     const float L = MD_L;
-    md_text(cv, MF_TITLE, L, MD_INSET + 34, "FRAME GEN", MD_WHITE, 3.f, MD_TITLE_GRAD);
+    md_text(cv, MF_TITLE, L, MD_INSET + 34, "FSR LAB", MD_WHITE, 3.f, MD_TITLE_GRAD);
     md_text(cv, MF_SUB, L + 2, MD_INSET + 136,
             v.page == 4   ? "UPSCALING"
             : v.page == 3 ? "YOUR XML PATCHES"
             : v.page == 2 ? "GAME PATCHES"
             : v.page == 1 ? "TUNING"
-                          : "PS5-MVFG  ·  " MD_VERSION,
+                          : "PS5-FSR-LAB  ·  " MD_VERSION,
             MD_MAG, 7.f);
     const int sx = MD_W - MD_INSET - 150, sy = MD_INSET + 26;
     md_image(cv, g_mf_glow, sx, sy, MD_MAG, 0.9f);

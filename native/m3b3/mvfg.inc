@@ -23,8 +23,8 @@
 
 /* the ring and the images: the largest render (2560x1440, a 1440p launch; the game never renders above its launch
  * size). The live size (the motion texture's own descriptor, each block) is what the passes run at. */
-#define FG_RW 2560u
-#define FG_RH 1440u
+#define FG_RW 3200u /* 1800p+ */
+#define FG_RH 1800u
 #define FG_OW 3840u
 #define FG_OH 2160u
 /* build 23: 9 levels (down to 5x3), was 6 (down to 40x23). A hole wider than the coarsest cell (64 texels) found no
@@ -1667,7 +1667,7 @@ static void mvfg_uimask_check(VkCommandBuffer cmd, uint64_t seq, VkDescriptorSet
 #define ES_GOT_SIZE (GAME_BASE + 0xa3eb360ull)
 #define ES_GOT_WRITE (GAME_BASE + 0xa3eb368ull)
 #define ES_RING 8
-#define ES_MAX_WORDS 4096u
+#define ES_MAX_WORDS 131072u /* FSR 4 (28 passes) */ // /* + the FSR 3.1 upscaler passes */
 enum
 {
     ES_NONE = 0,
@@ -1809,6 +1809,7 @@ static void es_fallback_insert(void)
     *(volatile uint8_t *)(uintptr_t)(ctx + 0x12124ull) = 1;
     g_es_hits++;
     g_es_last_hit = s.frame;
+    taa_up_skip(s.frame); /* patch_step13 */
 }
 /* the worker thread, once: both GOT slots must already point into a system library (PSSR has run) */
 static void es_install(void)
@@ -1858,6 +1859,7 @@ static bool es_early(uint64_t seq)
     return g_es_on && g_es_hooked && hit != 0 && hit + 4 >= seq + 1;
 }
 /* pass 0 for `frame` alone, for the early block */
+static void fsr31_record(VkCommandBuffer cmd, uint64_t frame); /* fsr31up.inc */
 static bool es_record(VkCommandBuffer cmd, uint64_t frame)
 {
     uint32_t words[3][8];
@@ -1879,6 +1881,7 @@ static bool es_record(VkCommandBuffer cmd, uint64_t frame)
     g_fg_slot_seq[sl] = frame;
     fg_set_size(pc, w, h);
     fg_dispatch(cmd, 0, g_fg_set_snap, pc, w, h);
+    fsr31_record(cmd, frame); 
     return true;
 }
 

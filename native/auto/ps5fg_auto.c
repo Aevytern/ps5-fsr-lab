@@ -31,6 +31,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 #include <sys/user.h>
 
 #include <ps5/kernel.h>
@@ -48,6 +49,13 @@
 #define AUTO_STOP "/data/ps5-fg-auto-stop"     /* a newer launcher asks this one to exit */
 #define ARMED_LOCK "/data/ps5-fg-armed.pid"   /* the payload that waits for the launch (ps5fg.c) */
 #define NOAUTO "/data/ps5-fg-noauto"         /* the menu's Auto-launch OFF: launches run without frame generation */
+/* (2026-12-12) Darkatek7's ps5-fsr-framegen (DK) as a choice of the menu's Generator row, for the NEXT launch:
+ * the menu leaves DK_FLAG; the launcher then sends DK's own payload (Payload Manager's local/dk) instead of arming ps5-fsr-lab,
+ * and stops DK's launcher when that game closes, so the launch after is ps5-fsr-lab's again. A DK launcher that runs on its own
+ * (sent by hand) is never joined: ps5-fsr-lab stays out of those launches - two frame generators in one game fight. */
+#define DK_FLAG "/data/ps5-fg-gen-dk"
+#define DK_ELF "/data/pldmgr/payloads/local/dk/dk.elf"
+#define DK_STAMP "/data/lpz/auto.pid" /* LPZ's launcher stamp: pid, boot time, ... (lpz/source/single.h) */
 #define HEALTHY_GEN 300                       /* generated frames that count as "running properly" (5-10 s) */
 
 /* the payload, embedded at build time (build.sh copies it to a path without spaces) */
@@ -180,8 +188,8 @@ static long run_generated(void) {
     return g ? strtol(g + 5, NULL, 10) : -1;
 }
 
-/* send the embedded payload to the local ELF loader */
-static int send_payload(void) {
+/* send a payload to the local ELF loader */
+static int send_buf(const unsigned char *b, const unsigned char *e) {
     const int s = socket(AF_INET, SOCK_STREAM, 0);
     if (s < 0)
         return -errno;
@@ -196,8 +204,8 @@ static int send_payload(void) {
         return -e;
     }
     int rc = 0;
-    for (const unsigned char *p = g_payload; p < g_payload_end;) {
-        const size_t n = (size_t)(g_payload_end - p) > 65536 ? 65536 : (size_t)(g_payload_end - p);
+    for (const unsigned char *p = b; p < e;) {
+        const size_t n = (size_t)(e - p) > 65536 ? 65536 : (size_t)(e - p);
         const ssize_t w = write(s, p, n);
         if (w <= 0) {
             rc = -EIO;
@@ -213,6 +221,39 @@ static int send_payload(void) {
 
 static int alive(pid_t p) {
     return p > 0 && p != getpid() && (kill(p, 0) == 0 || errno == EPERM);
+}
+static int send_payload(void) { return send_buf(g_payload, g_payload_end); }
+/* a file (DK's payload) to the ELF loader */
+static int send_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -ENOENT;
+    (void)fseek(f, 0, SEEK_END);
+    const long n = ftell(f);
+    (void)fseek(f, 0, SEEK_SET);
+    unsigned char *b = n > 0 ? (unsigned char *)malloc((size_t)n) : NULL;
+    const int ok = b && fread(b, 1, (size_t)n, f) == (size_t)n;
+    fclose(f);
+    const int rc = ok ? send_buf(b, b + n) : -EIO;
+    free(b);
+    return rc;
+}
+/* DK's launcher, alive and of this boot (its stamp), or 0 */
+static pid_t dk_launcher(void) {
+    FILE *f = fopen(DK_STAMP, "r");
+    if (!f)
+        return 0;
+    long pid = 0, boot = 0;
+    const int n = fscanf(f, "%ld %ld", &pid, &boot);
+    fclose(f);
+    if (n < 1 || pid <= 0)
+        return 0;
+    struct timeval tv;
+    size_t sz = sizeof(tv);
+    int mib[2] = {CTL_KERN, KERN_BOOTTIME};
+    if (n >= 2 && sysctl(mib, 2, &tv, &sz, NULL, 0) == 0 && labs((long)tv.tv_sec - boot) > 2)
+        return 0; /* an earlier boot's stamp */
+    return alive((pid_t)pid) ? (pid_t)pid : 0;
 }
 static pid_t pid_in(const char *path) {
     char b[16] = {0};
@@ -252,6 +293,10 @@ static void take_auto_lock(void) {
         int armed_verified = 0;
         const pid_t armed = lock_owner(ARMED_LOCK, &armed_verified);
         if (armed > 0 && armed_verified && find_game() <= 0) {
+            /* (2026-12-13) only once it has settled - a payload killed while it was still setting up (its rights,
+             * the injector) took the whole console down, 3 times in test swaps; its loader report says when it waits */
+            for (int i = 0; i < 30 && alive(armed) && !file_has(LOADER_LOG, "armed: waiting for the game launch"); i++)
+                usleep(500000);
             (void)kill(armed, SIGKILL);
             usleep(300000);
             (void)unlink(ARMED_LOCK);
@@ -259,6 +304,9 @@ static void take_auto_lock(void) {
             logf_("stopped the payload the old launcher had armed (pid %d)\n", (int)armed);
         }
         /* an armed payload found by name, with the game closed: it carries an older build */
+        for (int i = 0; i < 30 && find_game() <= 0 && exists(AUTOARM_FLAG) == 0 && !file_has(LOADER_LOG, "armed: waiting for the game launch") &&
+                        lock_owner(ARMED_LOCK, NULL) > 0; i++)
+            usleep(500000); /* the same settle as above */
         if (find_game() <= 0 && kill_named(ONE_PROC_NAME) > 0) {
             usleep(300000);
             (void)unlink(ARMED_LOCK);
@@ -319,12 +367,32 @@ int main(void) {
             pthread_detach(th);
     }
     logf_("resident (payload %zu bytes embedded)\n", (size_t)(g_payload_end - g_payload));
-    printf("ps5-fg-auto: resident. Launch the game whenever you like; frame generation comes on by itself.\n"
+    /* the folder for the one file the player brings (FSR 4): there the moment the ELF is sent, with a note in it */
+    (void)mkdir("/data/ps5-fsr4", 0777);
+    {
+        struct stat hst;
+        if (stat("/data/ps5-fsr4/fsr4.pack", &hst) != 0 && stat("/data/ps5-fsr4/PUT fsr4.pack HERE.txt", &hst) != 0) {
+            FILE *hf = fopen("/data/ps5-fsr4/PUT fsr4.pack HERE.txt", "w");
+            if (hf) {
+                fputs("Put fsr4.pack in this folder (/data/ps5-fsr4/fsr4.pack).\nWithout it GAME TAA and FSR 3.1 work, FSR 4 is off.\n", hf);
+                fclose(hf);
+            }
+        }
+    }
+    printf("ps5-fsr-lab: resident. Launch the game whenever you like; it comes on by itself.\n"
            "Log: %s\n", LOG_PATH);
     fflush(stdout);
-    notify(was_off ? "Frame generation: automatic mode on (Auto-launch was OFF - on again).\nLaunch the game whenever "
-                     "you like."
-                   : "Frame generation: automatic mode on.\nLaunch the game whenever you like.");
+    {
+        /* the first thing a new player sees: ready, and whether FSR 4's file is in place */
+        struct stat pst;
+        const int pack = stat("/data/ps5-fsr4/fsr4.pack", &pst) == 0 && pst.st_size > 0;
+        char m[320];
+        snprintf(m, sizeof(m), "ps5-fsr-lab is ready%s.\nLaunch the game. Menu in the game: L1 + R1 + touchpad.%s",
+                 was_off ? " (Auto-launch was OFF - on again)" : "",
+                 pack ? "" : "\nFSR 4: put fsr4.pack in /data/ps5-fsr4/ first (GAME TAA and FSR 3.1 work without it).");
+        notify(m);
+        logf_("FSR 4's file /data/ps5-fsr4/fsr4.pack: %s\n", pack ? "found" : "MISSING (FSR 4 stays off until it is there)");
+    }
     for (unsigned cycle = 1;; cycle++) {
         if (find_game() > 0) {
             logf_("cycle %u: the game is running - waiting for it to close (frame generation arms with the game closed)\n",
@@ -333,13 +401,77 @@ int main(void) {
                 nap(2);
             nap(2);
         }
+        {
+            /* the menu writes its switches as folders: rmdir (2026-12-13: unlink() failed on the folder, so the DK
+             * switch never cleared and every launch after one DK pick ran DK, ps5-fsr-lab never again) */
+            int want_dk = exists(DK_FLAG);
+            if (want_dk)
+                (void)(rmdir(DK_FLAG) == 0 || unlink(DK_FLAG) == 0); /* one launch */
+            /* 2026-12-13: DK is no longer sent from here, and nothing is killed: stopping a resident launcher (DK's, or
+             * any payload) is the common thread of every console freeze of 12-12/12-13 (killpid.elf, then SIGKILL of
+             * DK's launcher, down ~1 min later). A DK launcher the player loaded from Payload Manager keeps its
+             * launch (never two at once); an old DK switch is only cleared. */
+            if (want_dk)
+                logf_("cycle %u: an old DK switch was cleared - DK is not launched from here any more\n", cycle);
+            want_dk = 0;
+            pid_t dk = dk_launcher();
+            int sent_dk = 0;
+            if (want_dk) {
+                if (dk <= 0) {
+                    const int rc = send_file(DK_ELF);
+                    if (rc != 0) {
+                        logf_("cycle %u: DK picked, but its payload (%s) could not be sent (%d) - this launch is ps5-fsr-lab's\n",
+                              cycle, DK_ELF, rc);
+                        notify("DK could not start (is it in Payload Manager as local/dk?).\nThis launch uses ps5-fsr-lab.");
+                    } else {
+                        for (int i = 0; i < 20 && (dk = dk_launcher()) <= 0; i++)
+                            nap(1);
+                        sent_dk = dk > 0;
+                        if (!sent_dk) {
+                            logf_("cycle %u: DK was sent but its launcher did not start - this launch is ps5-fsr-lab's\n", cycle);
+                            notify("DK did not start.\nThis launch uses ps5-fsr-lab.");
+                        }
+                    }
+                }
+            }
+            if (dk > 0 || sent_dk) {
+                logf_("cycle %u: DK (Darkatek7's ps5-fsr-framegen) %s (launcher pid %d) - this launch runs DK, ps5-fsr-lab stays "
+                      "out\n", cycle, sent_dk ? "sent for this launch" : "is running on its own", (int)dk);
+                notify(sent_dk ? "Next launch: DK frame generation (Darkatek7).\nIts menu: L1+R1+Right. The launch after "
+                                 "is ps5-fsr-lab's again."
+                               : "Another frame-generation launcher (DK / LPZ) is running.\nps5-fsr-lab stays out of this launch (never two at once).");
+                pid_t pid = 0;
+                while ((pid = find_game()) <= 0) {
+                    if (dk_launcher() <= 0)
+                        break; /* DK is gone before the launch: ps5-fsr-lab arms again */
+                    nap(2);
+                }
+                if (pid > 0) {
+                    logf_("cycle %u: the game started with DK (pid %d)\n", cycle, (int)pid);
+                    while (find_game() == pid)
+                        nap(2);
+                    logf_("cycle %u: the game closed (DK)\n", cycle);
+                }
+                if (pid <= 0) {
+                    logf_("cycle %u: DK stopped before the game started - ps5-fsr-lab arms again\n", cycle);
+                    continue;
+                }
+                if (sent_dk && (dk = dk_launcher()) > 0) {
+                    (void)kill(dk, SIGKILL);
+                    nap(1);
+                    logf_("cycle %u: DK's launcher stopped (pid %d): the next launch is ps5-fsr-lab's again\n", cycle, (int)dk);
+                }
+                nap(2);
+                continue;
+            }
+        }
         if (exists(NOAUTO)) {
             logf_("cycle %u: Auto-launch is OFF (the menu) - this launch runs without frame generation; start the "
                   "launcher again to turn it back on\n", cycle);
             pid_t pid = 0;
             while ((pid = find_game()) <= 0)
                 nap(2);
-            notify("Frame generation: Auto-launch is OFF (menu).\nSend the auto-launcher again to turn it back on.");
+            notify("ps5-fsr-lab: Auto-launch is OFF (menu).\nSend ps5-fsr-lab again to turn it back on.");
             while (find_game() == pid)
                 nap(2);
             continue;
@@ -348,7 +480,7 @@ int main(void) {
             (void)unlink(GUARD);
             logf_("cycle %u: the last session loaded frame generation but ended before it ran properly - this launch "
                   "runs without it, the next one tries again\n", cycle);
-            notify("Frame generation did not start properly last time.\nThis launch runs without it; the next one "
+            notify("ps5-fsr-lab did not start properly last time.\nThis launch runs without it; the next one "
                    "tries again.");
             pid_t pid = 0;
             while ((pid = find_game()) <= 0)
@@ -390,7 +522,7 @@ int main(void) {
             if (!reported && file_has(LOADER_LOG, "ps5-fg: done")) {
                 reported = 1;
                 logf_("cycle %u: the payload stopped before the launch - see %s\n", cycle, LOADER_LOG);
-                notify("Frame generation could not arm.\nSee /data/ps5-framegen-logs/ps5-fg-loader.txt.");
+                notify("ps5-fsr-lab could not arm.\nSee /data/ps5-framegen-logs/ps5-fg-loader.txt.");
             }
             nap(1);
         }
@@ -416,6 +548,22 @@ int main(void) {
                 }
             }
             nap(2);
+        }
+        if (!healthy && !loaded) {
+            /* closed (or crashed) before the world: this report is the only trace - keep a copy no arming overwrites */
+            char keep[96];
+            snprintf(keep, sizeof(keep), "/data/ps5-framegen-logs/ps5-fg-early-close-%ld.txt", (long)time(NULL));
+            FILE *in = fopen(LOADER_LOG, "rb"), *out = in ? fopen(keep, "wb") : NULL;
+            char buf[4096];
+            size_t k;
+            while (in && out && (k = fread(buf, 1, sizeof(buf), in)) > 0)
+                fwrite(buf, 1, k, out);
+            if (out)
+                fclose(out);
+            if (in)
+                fclose(in);
+            if (out)
+                logf_("cycle %u: the game closed before the world - its loader report is kept as %s\n", cycle, keep);
         }
         logf_("cycle %u: the game closed (frame generation %s)\n", cycle,
               healthy ? (off ? "ran, generation switched off" : "ran")

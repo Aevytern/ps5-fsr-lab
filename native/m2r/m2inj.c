@@ -280,13 +280,15 @@ static int try_install(pid_t pid, uintptr_t *data_out) {
         g_why = "its code cannot be read (the RegisterBuffers2 stub)";
         return 0;
     }
-    if (stub[0] != 0xff || stub[1] != 0x25) {
+    /* FrameShift's 120 Hz jmp (e9 rel32 to its routine, which ends in jmp [this GOT]) is fine */
+    const int fs_jmp = stub[0] == 0xe9;
+    if (!fs_jmp && (stub[0] != 0xff || stub[1] != 0x25)) {
         g_why = "the RegisterBuffers2 stub is not the expected jump (another game version?)";
         return 0;
     }
     int32_t disp = 0;
     memcpy(&disp, stub + 2, 4);
-    const uintptr_t got = base + VA_REG_STUB + 6 + (intptr_t)disp;
+    const uintptr_t got = fs_jmp ? base + VA_REG_GOT : base + VA_REG_STUB + 6 + (intptr_t)disp;
     if (got != base + VA_REG_GOT) {
         g_why = "the RegisterBuffers2 stub jumps through another slot (another game version?)";
         return 0;

@@ -740,9 +740,30 @@ static bool fsr3_active(void)
 {
     return g_fsr3_on && g_fsr3_ready;
 }
+#include "fsr31_probe.inc" /* FSR 3.1 upscaler compile probe */
+#include "fsr31up.inc" /* the FSR 3.1 upscaler */
+#include "fsr4_probe.inc" /* FSR 4 compile probe */
+#include "fsr4up.inc" /* FSR 4 (live switch with FSR 3.1) */
+#include "upscale_post.inc" /* Sharpness / Color for GAME TAA and FSR 3.1 */
 static void fsr3_poll(void)
 {
     const bool flag = sw_on("/data/ps5-fg-fsr3");
+    { /* (patch_step14) the upscalers, whatever the generator */
+        static int want = -1;
+        static bool failed = false;
+        if (!g_f31_ready && !failed && g_es_fb && g_fsr3_dev != VK_NULL_HANDLE)
+        {
+            if (want < 0)
+                want = sw_on("/data/ps5-fg-fsr31up") ? 1 : 0;
+            if (want == 1)
+            {
+                lsfg_heap_scope(1);
+                fsr31_init(g_fsr3_dev, g_fsr3_alloc);
+                lsfg_heap_scope(-1);
+                failed = !g_f31_ready;
+            }
+        }
+    }
     if (flag && !g_fsr3_tried && g_fsr3_dev != VK_NULL_HANDLE)
     {
         g_fsr3_tried = true;
@@ -750,6 +771,12 @@ static void fsr3_poll(void)
                                      "meanwhile)\n");
         lsfg_heap_scope(1); /* the compiler's small blocks from our own arena, not the game's heap (heap.cpp) */
         fsr3_init(g_fsr3_dev, g_fsr3_alloc);
+        if (sw_on("/data/ps5-fg-fsr31probe"))
+            fsr31_probe(g_fsr3_dev); 
+        if (sw_on("/data/ps5-fg-fsr31up"))
+            fsr31_init(g_fsr3_dev, g_fsr3_alloc); 
+        if (sw_on("/data/ps5-fg-fsr4probe"))
+            fsr4_probe(g_fsr3_dev); 
         lsfg_heap_scope(-1);
         if (!g_fsr3_ready)
             flog("/data/ps5-framegen-logs/ps5-worker.txt", "fsr3: could not be built - MOTION stays on (see the fsr3: lines above)\n");

@@ -363,6 +363,9 @@ static const mp_key MP_KEYS[] = {
     {"guard", IT_GUARD, {"on", "off", nullptr, nullptr, nullptr}},
     {"flow", IT_FLOW, {"auto", "50", "75", "100", nullptr}},
     {"antilag", IT_ANTILAG, {"off", "on", nullptr, nullptr, nullptr}},
+    /* (2026-12-13) a preset may pick the upscaler (live) and the render (the next launch) too */
+    {"upscaler", IT_UPSCALER, {"taa", "fsr31", "fsr4", "auto", nullptr}},
+    {"render", IT_RENDER, {"1800", "1440", nullptr, nullptr, nullptr}},
 };
 #define MP_NKEYS ((int)(sizeof(MP_KEYS) / sizeof(MP_KEYS[0])))
 
@@ -423,6 +426,10 @@ static void mp_apply(int k)
     for (int id = 0; id < IT_COUNT; id++)
         if (p.v[id] != -1)
             g_ival[id] = mp_val(p, id);
+    if (g_ival[IT_GEN] == GEN_MOTION) /* every preset, the new-install AUTO one included: FSR3 (no MOTION / DK here) */
+        g_ival[IT_GEN] = GEN_FSR3;
+    if (g_ival[IT_UPSCALER] == UPS_AUTO) /* an old preset's AUTO is FSR 4 */
+        g_ival[IT_UPSCALER] = UPS_F4;
     g_mp_pick = k;
 }
 static const char *mp_vname(int id, int v)
@@ -509,7 +516,7 @@ static int menu_upscaler_now(void)
     if (g_mv_pssr)
         return UPS_PSSR;
 #endif
-    return g_ival[IT_UPSCALER] == UPS_TAA ? UPS_TAA : UPS_OFF;
+    return g_ival[IT_UPSCALER] >= UPS_OFF && g_ival[IT_UPSCALER] <= UPS_F4 ? g_ival[IT_UPSCALER] : UPS_OFF; 
 }
 /* OFF picked, but the hook stays in until the next launch (the launch render did not come back) */
 static bool menu_upscaler_stuck(void)
@@ -543,11 +550,7 @@ static int menu_ups_state(void)
 static bool menu_upscaler_greyed(void)
 {
 #if G6_MVVIEW
-    if (g_mv_pssr || g_ival[IT_UPSCALER] == UPS_TAA)
-        return false;
-    if (!menu_ul_ready())
-        return true;
-    return menu_render_launch_top() < 0 && !menu_out_live();
+    return false; /* our upscalers switch at once, whatever the render */
 #else
     return true;
 #endif
@@ -588,6 +591,19 @@ static void menu_ups_helps(int ups, bool greyed, const char **ups_help, const ch
     *ups_help = *render_help = nullptr;
     if (ups == UPS_PSSR)
         return; /* the static help: PSSR is shown only */
+#if G6_FSR3
+    /* this tool's three upscalers: their own help, and FSR 4's state (its file, still building) */
+    if (ups == UPS_OFF || ups == UPS_F31 || ups == UPS_F4)
+    {
+        *ups_help = ups == UPS_OFF   ? "The game’s own TAA, as shipped. Applies at once.\nSharpness and Color work here too."
+                    : ups == UPS_F31 ? "AMD FSR 3.1 from the render size to 4K.\nApplies at once."
+                    : g_f4_nopack    ? "FSR 4 needs /data/ps5-fsr4/fsr4.pack (not included).\nGAME TAA and FSR 3.1 work without it."
+                    : g_f4_state == 1 ? "AMD FSR 4 is still building (a few seconds the\nfirst time). FSR 3.1 runs until then."
+                    : g_f4_state < 0  ? "FSR 4 could not start: see the log in\n/data/ps5-framegen-logs. FSR 3.1 runs instead."
+                                      : "AMD FSR 4 (the full model) from the render size\nto 4K. Applies at once.";
+        return;
+    }
+#endif
     uint32_t sz[4];
     const bool known = menu_ups_sizes(sz);
     const int st = menu_ups_state();
@@ -640,7 +656,7 @@ static void menu_refresh(void)
     g_ival[IT_OUTPUT] = !out_off ? g_out_pick : out_now == OUT_4K ? OUT_4K : OUT_1440;
     const int top = menu_render_top();
     g_render_top_shown = top;
-    g_ival[IT_RENDER] = taa && top >= 0 && g_render_size > top ? g_render_size - top : 0; /* OFF: as launched */
+    g_ival[IT_RENDER] = g_render_size; /* the size picked for the next launch (0 1800P, 1 1440P) */
     md_state s = {};
     for (int id = 0; id < IT_COUNT; id++)
         s.v[id] = g_ival[id];
@@ -893,9 +909,7 @@ static bool menu_out_live(void)
 static int menu_render_launch_top(void)
 {
 #if G6_MVVIEW
-    if (!__atomic_load_n(&g_ul_ready, __ATOMIC_ACQUIRE))
-        return -1;
-    return g_ul_boot_rh == 1440u ? 0 : g_ul_boot_rh == 1080u ? 1 : -1;
+    return 0; /* the row always shows 1800P / 1440P (the XML entries pick the render for the next launch) */
 #else
     return -1;
 #endif
@@ -910,14 +924,14 @@ static int menu_render_top(void)
  * GAME TAA again brings them back) */
 static void menu_render_write(void)
 {
-    const int launch_top = menu_render_launch_top();
-    if (launch_top >= 0)
-    {
-        flag_set("render-1080", g_render_size == 1 && launch_top == 0); /* the launch render itself: no switch */
-        flag_set("render-720", g_render_size == 2);
-    }
-    if (menu_out_live())
-        flag_set("output-4k", g_out_pick == OUT_4K);
+    /* the render size for the next launch = one of our two XML entries (/data/ps5-fg-patches/render_res.xml) */
+    flag_set("render-1080", false);
+    flag_set("render-720", false);
+    flag_set("xml-21799495", g_render_size == 0); /* 1800 */
+    flag_set("xml-a35b6423", g_render_size == 1); /* 1440 */
+    for (int k = 0; k < g_mx_n; k++) /* the XML page writes its switches after this: keep it in step */
+        if (!strcmp(g_mx[k].id, "21799495") || !strcmp(g_mx[k].id, "a35b6423"))
+            g_mx_on[k] = (g_render_size == 0) == (strcmp(g_mx[k].id, "21799495") == 0);
 }
 
 /* ---- the rows <-> the switches ---- */
@@ -951,7 +965,7 @@ static void menu_read_switches(void)
     mx_load();
     g_ival[IT_MODE] = menu_mode_from_switches();
 #if G6_FSR3
-    g_ival[IT_GEN] = flag_on("fsr3") ? GEN_FSR3 : flag_on("lsfg") ? GEN_LSFG : GEN_MOTION;
+    g_ival[IT_GEN] = flag_on("lsfg") ? GEN_LSFG : GEN_FSR3; /* DK left the menu (2026-12-13) */
 #else
     g_ival[IT_GEN] = flag_on("lsfg") ? GEN_LSFG : GEN_MOTION; /* MOTION unless /data/ps5-fg-lsfg (mvfg.inc) */
 #endif
@@ -967,7 +981,7 @@ static void menu_read_switches(void)
     g_ival[IT_LSFGHDR] = flag_on("lsfg-hdr") ? 1 : 0;
     g_ival[IT_ANTILAG] = flag_on("antilag") ? 1 : 0;
     g_ival[IT_ULKEEP] = flag_on("upscale-keep") ? 1 : 0;
-    g_ival[IT_OVERLAY] = (flag_on("stats") ? OVL_STATS : 0) | (flag_on("patch-fpscounter") ? OVL_GAME : 0);
+    g_ival[IT_OVERLAY] = flag_on("stats") ? OVL_STATS : OVL_OFF; /* no GAME FPS */
     g_ival[IT_BLUR] = flag_on("patch-noblur") ? BLUR_OFF : BLUR_ON;
     g_ival[IT_SKIPINTRO] = flag_on("patch-skipintro") ? 1 : 0;
     g_ival[IT_WEATHER] = flag_on("patch-weather") ? 1 : 0;
@@ -982,9 +996,10 @@ static void menu_read_switches(void)
     g_ival[IT_AUTO] = flag_on("noauto") ? 1 : 0; /* ON unless /data/ps5-fg-noauto (native/auto) */
     /* the output: 4K only with GAME TAA and /data/ps5-fg-output-4k (upscale_live.inc switches it through the game's
      * reset); otherwise the game's own 1440p */
-    g_ival[IT_UPSCALER] = flag_on("upscaler-taa") ? UPS_TAA : UPS_OFF; /* OFF unless picked */
+    g_ival[IT_UPSCALER] = flag_on("fsr31-off") ? UPS_OFF : flag_on("fsr4-off") ? UPS_F31 : UPS_F4; /* (AUTO left the row) */
     g_out_pick = flag_on("output-4k") ? OUT_4K : OUT_1440;
-    g_render_size = flag_on("render-720") ? 2 : flag_on("render-1080") ? 1 : 0; /* MD_RENDER_VALS */
+    g_render_size = flag_on("xml-a35b6423") ? 1 : 0; /* 0 1800P (21799495, the default) / 1 1440P (a35b6423) */
+    g_ival[IT_RENDER] = g_render_size;
     g_ival[IT_LODBIAS] = flag_on("lodbias-auto") ? 1 : 0; /* lod_bias.inc reads it live */
     mp_load_user();
 }
@@ -1002,14 +1017,21 @@ static void menu_write_switches(void)
         flag_set("patch-fps-40", false);
         flag_set("patch-fps-full", mode == MODE_60_120);
         flag_set("patch-120hz", mode == MODE_40_120 || mode == MODE_60_120);
+        flag_set("fg-user", mode != MODE_UNLOCKED && mode != MODE_OFF); /* FG only when the player turns it on */
     }
     const int gen = g_ival[IT_GEN];
+    /* index 0 is DK - for the NEXT launch (the resident launcher sends DK's payload); this session's generator
+     * stays as it is */
+    flag_set("gen-dk", false); /* DK left the menu (2026-12-13) - an old switch is cleared */
+    if (gen != GEN_MOTION)
+    {
 #if G6_FSR3
-    flag_set("fsr3", gen == GEN_FSR3);
-    flag_set("hybrid", false); /* the hybrid is gone (2026-12-03): an old switch is cleared */
+        flag_set("fsr3", gen == GEN_FSR3);
+        flag_set("hybrid", false); /* the hybrid is gone (2026-12-03): an old switch is cleared */
 #endif
-    flag_set("lsfg", gen == GEN_LSFG);
-    flag_set("mvfg", gen == GEN_MOTION); /* the old opt-in flag, kept in step for older builds */
+        flag_set("lsfg", gen == GEN_LSFG);
+    }
+    flag_set("mvfg", false); /* no MOTION */
     flag_set("rcas-low", g_ival[IT_RCAS] == 1);
     flag_set("rcas-med", g_ival[IT_RCAS] == 2);
     flag_set("rcas-high", g_ival[IT_RCAS] == 3);
@@ -1042,7 +1064,7 @@ static void menu_write_switches(void)
     /* the game patches: the one payload applies them at the next launch (native/one/patches.inc). GPU memory and the
      * close game fix are no menu rows any more: GPU memory goes on by itself where it is needed, the close fix is on
      * unless /data/ps5-fg-patch-closefix-off - the menu leaves both switches alone, and PSSR's */
-    flag_set("patch-fpscounter", (g_ival[IT_OVERLAY] & OVL_GAME) != 0);
+    flag_set("patch-fpscounter", false); /* the game's own counter left the menu - an old switch is cleared */
     flag_set("patch-noblur", g_ival[IT_BLUR] == BLUR_OFF);
     flag_set("patch-skipintro", g_ival[IT_SKIPINTRO] == 1);
     flag_set("patch-weather", g_ival[IT_WEATHER] == 1);
@@ -1059,8 +1081,13 @@ static void menu_write_switches(void)
     flag_set("profile-fast", false);
     flag_set("profile-perf", false);
     flag_set("noauto", g_ival[IT_AUTO] == 1);
-    if (g_ival[IT_UPSCALER] != UPS_PSSR) /* live: upscale_live.inc puts its hook in / out */
-        flag_set("upscaler-taa", g_ival[IT_UPSCALER] == UPS_TAA);
+    if (g_ival[IT_UPSCALER] != UPS_PSSR) /* live, read by fsr31up / fsr4up */
+    {
+        flag_set("upscaler-taa", false);
+        flag_set("fsr31-off", g_ival[IT_UPSCALER] == UPS_OFF);
+        flag_set("fsr4-off", g_ival[IT_UPSCALER] == UPS_F31);
+        flag_set("upscaler-auto", false); /* AUTO left the row - an old switch is cleared */
+    }
     menu_render_write(); /* live: upscale_live.inc asks for the game's reset */
     flag_set("lodbias-auto", g_ival[IT_LODBIAS] == 1); /* live: lod_bias.inc */
     /* the players' own XML patches (page 3): applied at the next launch (native/one/user_patches.inc) */
@@ -1276,17 +1303,24 @@ static void menu_input(uint32_t b, uint64_t now)
     const int n = items[s].nvals, cur = g_ival[id];
     const int next = cur < 0 || cur >= n ? (d > 0 ? 0 : n - 1) : (cur + n + d) % n; /* from OTHER / CUSTOM: an end */
     if (id == IT_PRESET)
+    {
         mp_apply(next);
+        g_render_size = g_ival[IT_RENDER] == 1 ? 1 : 0; /* a preset's render (the next launch) */
+    }
     else
         g_ival[id] = next;
+    if (id == IT_GEN && g_ival[IT_GEN] == GEN_MOTION) /* DK left the menu - the row skips its slot */
+        g_ival[IT_GEN] = (GEN_MOTION + n + (d > 0 ? 1 : -1)) % n;
+    if (id == IT_PRESET && g_ival[IT_GEN] == GEN_MOTION) /* a preset's MOTION is FSR3 (index 0 is DK now) */
+        g_ival[IT_GEN] = GEN_FSR3;
     /* one weather patch at a time (native/one/patches.inc applies only the story fix when both are on): Dynamic weather
      * picks from every cycle with no forecast, the Story Mode Weather Fix sets the chapter's season */
     if (id == IT_WEATHER && next == 1)
         g_ival[IT_WSTORY] = 0;
     else if (id == IT_WSTORY && next == 1)
         g_ival[IT_WEATHER] = 0;
-    if (id == IT_RENDER && g_render_top_shown >= 0) /* the size picked, from the row as it was shown */
-        g_render_size = g_render_top_shown + next < 3 ? g_render_top_shown + next : 2;
+    if (id == IT_RENDER) /* 0 1800P / 1 1440P */
+        g_render_size = next == 1 ? 1 : 0;
     else if (id == IT_OUTPUT)
         g_out_pick = next == OUT_4K ? OUT_4K : OUT_1440;
     g_menu_values++;
@@ -1328,7 +1362,11 @@ static int32_t menu_pad_hook(int32_t handle, void *data)
     const uint64_t now = tsc();
     const uint32_t b = menu_pad_merge(handle, own & 0x7fffffffu, now);
     menu_input(b, now);
-    const bool mask = g_menu_open || g_mpad_hold || (b & MENU_COMBO) == MENU_COMBO;
+    bool f4_now = false;
+#if G6_FSR3
+    /* the upscaler is the menu's Upscaler row now (no button combination) */
+#endif
+    const bool mask = g_menu_open || g_mpad_hold || (b & MENU_COMBO) == MENU_COMBO || f4_now;
     __atomic_store_n(&g_mpad_lock, 0, __ATOMIC_RELEASE);
     if (mask)
     {
@@ -1657,7 +1695,7 @@ static void *menu_thread(void *arg)
             if (!t_start)
             {
                 t_start = tsc();
-                menu_note("FRAME GEN STARTING", "PLEASE WAIT", 45000);
+                menu_note(flag_on("gens0") ? "UPSCALER STARTING" : "FRAME GEN STARTING", "PLEASE WAIT", 45000); /* FG is off by default */
             }
             /* the second reading with generated frames: the first one covers part of the start (35 / 101 at 40 / 120) */
             static uint32_t on_seq = 0;
@@ -1906,6 +1944,7 @@ static void menu_install(void)
     if (flag_on("preset-auto"))
     {
         mp_apply(0);
+        g_ival[IT_MODE] = MODE_OFF; /* (2026-12-13) frame generation stays OFF until the player turns it on */
         menu_write_switches();
         flag_set("preset-auto", false);
         flog("/data/ps5-framegen-logs/ps5-worker.txt", "menu: a new install - the AUTO preset applied (mode %d, generator %d)\n",
@@ -1961,6 +2000,15 @@ static void menu_install(void)
 static void menu_poll(void)
 {
     const bool open = g_menu_open;
+#if G6_FSR3
+    if (g_f4_note) /* which upscaler runs (fsr4up.inc) */
+    {
+        g_f4_note = 0;
+        const int st = g_f4_state;
+        menu_note(g_f4_use && st == 2 ? "UPSCALER: FSR 4" : "UPSCALER: FSR 3.1",
+                  st == 1 ? "FSR 4 IS STILL COMPILING" : st < 0 ? (g_f4_nopack ? "FSR 4 NEEDS /DATA/PS5-FSR4/FSR4.PACK" : "FSR 4 FAILED - SEE THE LOG") : "SWITCH IN THE MENU: UPSCALER", 3000);
+    }
+#endif
     if (!g_menu_pad_logged && g_menu_install_t && TSC_NS(g_menu_install_t, tsc()) > 20000000000ull)
     {
         g_menu_pad_logged = true; /* one line after 20 s: is the game reading the pad through us? */

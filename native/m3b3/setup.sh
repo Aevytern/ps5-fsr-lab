@@ -129,6 +129,7 @@ if [ "$G6_FSR3" = 1 ]; then
   fi
   cp "$M3/fsr3.inc" /tmp/fsr3.inc
   cp "$M3/fsr3_spv.h" /tmp/fsr3_spv.h
+  cp "$M3/fsr31up.inc" /tmp/fsr31up.inc; cp "$M3/fsr4_probe.inc" /tmp/fsr4_probe.inc; cp "$M3/fsr4up.inc" /tmp/fsr4up.inc; cp "$M3/f4_zero_spv.h" /tmp/f4_zero_spv.h; cp "$M3/fsr31_probe.h" /tmp/fsr31_probe.h; cp "$M3/fsr31_probe.inc" /tmp/fsr31_probe.inc ; cp "$M3/upscale_post.inc" /tmp/upscale_post.inc; cp "$M3/upscale_post_spv.h" /tmp/upscale_post_spv.h; cp "$M3/f4_builtin.h" /tmp/f4_builtin.h
 fi
 cp "$M3/menu.inc" /tmp/menu.inc           # the in-game menu (included by the inline loop)
 cp "$M3/menu_draw.h" /tmp/menu_draw.h     # its look + compositing (no console code; menu_preview.py runs it on a PC)

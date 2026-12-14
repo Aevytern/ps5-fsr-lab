@@ -124,9 +124,79 @@ static inline void mv_desc_size(uint32_t d1, uint32_t d2, uint32_t *w, uint32_t 
 #include "lod_bias.inc"     /* the game's own texture LOD bias below the output (/data/ps5-fg-lodbias-auto) */
 
 static void es_fallback_insert(void); /* mvfg.inc: the early snapshot with the game's own upscaler */
+static void fsr31_on_apply(uint64_t a, uint64_t b, uint64_t c); /* fsr31up.inc */
 
 /* in place of the fallback upscaler's apply(result, upscaler, inputs): it takes no float arguments (its first
  * use of xmm0 is a load), so forwarding the six integer registers is the whole call */
+
+/* (fsr4up/patch_step13.py) skip the TAA's 4K resolve when our upscaler rewrites its output this frame */
+static volatile uint64_t g_taa_up_frame[64] = {}; /* frame numbers whose block writes the whole output (fsr4up / fsr31up) */
+static volatile int g_taa_up_skip = 1;           /* /data/ps5-fg-taa-keep turns it off (fsr4up's thread) */
+static volatile int g_taa_up_skip_prep = 0;      /* /data/ps5-fg-taa-skip-prep: the 1440p prepare dispatch too (test) */
+static uint64_t g_taa_apply_up0 = 0, g_taa_apply_up1 = 0, g_taa_apply_cb = 0;
+static uint64_t g_taa_up_skipped = 0, g_taa_up_kept = 0, g_taa_up_nofind = 0;
+static uint64_t taa_up_hook(uint64_t *cbp)
+{
+    const uint64_t fs = dcbp_fs();
+    if (!dcbp_readable(fs - 0x28, 8))
+        return 0;
+    const uint64_t ctx = *(const volatile uint64_t *)(uintptr_t)(fs - 0x28);
+    const uint64_t cb = ctx + 0x12610ull;
+    if (!dcbp_readable(cb, 0x38))
+        return 0;
+    *cbp = cb;
+    return *(const volatile uint64_t *)(uintptr_t)(cb + 0x10);
+}
+static void taa_up_after(uint64_t up0, uint64_t cb0)
+{
+    uint64_t cb = 0;
+    const uint64_t up1 = up0 ? taa_up_hook(&cb) : 0;
+    const bool ok = up0 && up1 > up0 && cb == cb0 && up1 - up0 <= 4096u * 4u;
+    g_taa_apply_up0 = ok ? up0 : 0;
+    g_taa_apply_up1 = ok ? up1 : 0;
+    g_taa_apply_cb = ok ? cb : 0;
+}
+/* es_fallback_insert (mvfg.inc), right after our block went in behind the apply */
+static void taa_up_skip(uint64_t frame)
+{
+    const uint64_t up0 = g_taa_apply_up0, up1 = g_taa_apply_up1;
+    g_taa_apply_up0 = 0;
+    if (!g_taa_up_skip || !up0 || g_taa_up_frame[frame & 63u] != frame || !dcbp_readable(up0, up1 - up0))
+    {
+        g_taa_up_kept++;
+        return;
+    }
+    volatile uint32_t *w = (volatile uint32_t *)(uintptr_t)up0;
+    const uint64_t n = (up1 - up0) / 4u;
+    bool done = false;
+    for (uint64_t i = 0; i < n;)
+    {
+        const uint32_t h = w[i];
+        if ((h >> 30) != 3u)
+            break; /* not a type-3 packet: leave everything as it is */
+        const uint32_t op = (h >> 8) & 0xffu, len = ((h >> 16) & 0x3fffu) + 1u;
+        if (op == 0x15u && len == 4u && i + 4 < n && w[i + 1] * 8u >= 3800u && w[i + 2] * 8u >= 2100u && w[i + 3] == 1u)
+        {
+            w[i] = (3u << 30) | (3u << 16) | (0x10u << 8); /* NOP, 4 body words: the same 5 words */
+            done = true;
+            break;
+        }
+        if (g_taa_up_skip_prep && op == 0x15u && len == 4u && i + 4 < n && w[i + 1] * 8u >= 2500u && w[i + 1] * 8u < 3800u &&
+            w[i + 3] == 1u)
+            w[i] = (3u << 30) | (3u << 16) | (0x10u << 8); /* the render-size prepare as well (test switch) */
+        i += 1 + len;
+    }
+    if (done)
+        g_taa_up_skipped++;
+    else
+        g_taa_up_nofind++;
+    if (g_taa_up_skipped == 1 && done)
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "taa skip: the game TAA's 4K resolve is skipped while our upscaler rewrites the output (frame %llu)\n",
+             (unsigned long long)frame);
+    if (((g_taa_up_skipped + g_taa_up_kept + g_taa_up_nofind) % 2400u) == 1u)
+        flog("/data/ps5-framegen-logs/ps5-worker.txt", "taa skip: skipped %llu, kept %llu, resolve not found %llu\n",
+             (unsigned long long)g_taa_up_skipped, (unsigned long long)g_taa_up_kept, (unsigned long long)g_taa_up_nofind);
+}
 static uint64_t mv_apply_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
     lb_apply_before(b); /* lod_bias.inc: +0xa8 before the game reads it (no switch: nothing written) */
@@ -185,9 +255,63 @@ static uint64_t mv_apply_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, ui
     }
     /* dcbprobe (armed only): where the render thread's command buffer stands before / after the upscaler records */
     dcbp_apply_before();
+    uint64_t taa_cb0 = 0;
+    const uint64_t taa_up0 = b == MV_OBJ_FALLBACK ? taa_up_hook(&taa_cb0) : 0; /* TAA skip */
     const uint64_t r = ((mv_fn6_t)g_mv_orig)(a, b, c, d, e, f);
     if (b == MV_OBJ_FALLBACK)
+        taa_up_after(taa_up0, taa_cb0); 
+    { /* (jitterprobe) the upscaler object's floats after the apply, 6 frames in a row - where is the jitter? */
+        if (b == MV_OBJ_FALLBACK && mv_plausible(b) && g_mv_calls >= 400 && g_mv_calls < 406)
+        {
+            const volatile float *fb = (const volatile float *)(uintptr_t)(b + 0x100);
+            const volatile float *fi = (const volatile float *)(uintptr_t)c;
+            flog("/data/ps5-framegen-logs/ps5-worker.txt", "jitterprobe: call %llu up+0x100.. %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f | in+0x38.. %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n",
+                 (unsigned long long)g_mv_calls, fb[0], fb[1], fb[2], fb[3], fb[4], fb[5], fb[6], fb[7], fb[8], fb[9], fb[10], fb[11], fb[12], fb[13], fb[14], fb[15], fb[16], fb[17], fb[18], fb[19],
+                 fi[14], fi[15], fi[16], fi[17], fi[18], fi[19], fi[20], fi[21]);
+        }
+    }
+    { /* (outprobe) the apply's result = the output image(s) the post chain reads */
+        static uint32_t probes = 0;
+        if (b == MV_OBJ_FALLBACK && mv_plausible(a) && (g_mv_calls == 300 || g_mv_calls == 1200 || g_mv_calls == 3000) && probes < 3)
+        {
+            probes++;
+            const volatile uint64_t *q = (const volatile uint64_t *)(uintptr_t)a;
+            flog("/data/ps5-framegen-logs/ps5-worker.txt", "outprobe: call %llu result %016llx %016llx %016llx %016llx %016llx %016llx %016llx\n",
+                 (unsigned long long)g_mv_calls, (unsigned long long)q[0], (unsigned long long)q[1], (unsigned long long)q[2],
+                 (unsigned long long)q[3], (unsigned long long)q[4], (unsigned long long)q[5], (unsigned long long)q[6]);
+            for (int k = 0; k < 7; k++)
+            {
+                const uint64_t o = q[k];
+                const uint64_t desc = mv_ld(mv_ld(mv_ld(o, 8), 0x28), 0x18);
+                if (!mv_plausible(desc))
+                    continue;
+                uint32_t w8[8];
+                for (int j = 0; j < 4; j++)
+                {
+                    const uint64_t w = mv_ld(desc, (uint64_t)j * 8);
+                    w8[2 * j] = (uint32_t)w;
+                    w8[2 * j + 1] = (uint32_t)(w >> 32);
+                }
+                uint32_t ww = 0, hh = 0;
+                mv_desc_size(w8[1], w8[2], &ww, &hh);
+                flog("/data/ps5-framegen-logs/ps5-worker.txt", "outprobe:  [%d] obj %016llx desc %016llx %ux%u words %08x %08x %08x %08x %08x %08x %08x %08x\n", k,
+                     (unsigned long long)o, (unsigned long long)desc, ww, hh, w8[0], w8[1], w8[2], w8[3], w8[4], w8[5], w8[6], w8[7]);
+            }
+            for (int t = 0; t < 3; t++)
+            {
+                uint32_t ww = 0, hh = 0;
+                mv_desc_size(g_mv_words[t][1], g_mv_words[t][2], &ww, &hh);
+                flog("/data/ps5-framegen-logs/ps5-worker.txt", "outprobe:  input %s %ux%u words %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                     t == 0 ? "motion" : t == 1 ? "depth" : "colour", ww, hh, g_mv_words[t][0], g_mv_words[t][1], g_mv_words[t][2],
+                     g_mv_words[t][3], g_mv_words[t][4], g_mv_words[t][5], g_mv_words[t][6], g_mv_words[t][7]);
+            }
+        }
+    }
+    if (b == MV_OBJ_FALLBACK)
+    {
+        fsr31_on_apply(a, b, c); /* this frame's FSR 3.1 constants + the output image */
         es_fallback_insert();
+    }
     dcbp_apply_after();
     ul_apply_after(a, b);
     ul_haze_after_reset(); /* upscale_live.inc: the heat-haze input zeroed once after every reset */
